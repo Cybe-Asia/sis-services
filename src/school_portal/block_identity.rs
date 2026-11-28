@@ -35,6 +35,21 @@ pub fn is_did_key(did: &str) -> bool {
     })
 }
 
+/// A Block Identity org DID (`did:key:z…`, as in the admin portal's `BI_SCHOOL_ORG_DID`).
+pub fn is_org_did(did: &str) -> bool {
+    did.strip_prefix("did:key:z").is_some_and(|rest| {
+        (40..=120).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() && !b"0OIl".contains(&b))
+    })
+}
+
+/// Block Identity `parentRef`: a UUID in canonical lowercase text.
+pub fn is_parent_ref(value: &str) -> bool {
+    uuid::Uuid::try_parse(value).is_ok_and(|id| id.hyphenated().to_string() == value)
+}
+
 /// Shape checks only. The Ed25519Signature2020 signature needs JSON-LD canonicalisation, which this
 /// service does not carry: every reader verifies the stored presentation before using the DID
 /// (the admin portal does, with the same code that signs its Block Identity presentations).
@@ -155,6 +170,17 @@ mod tests {
     }
 
     #[test]
+    fn org_did_and_parent_ref_shape() {
+        assert!(is_org_did("did:key:z6MkkaFZWLrQk2brMG7pkXhRmNFjHs1tQtNALDSWJFFgdC6h"));
+        assert!(!is_org_did("did:web:example.com"));
+        assert!(!is_org_did("did:key:zshort"));
+        assert!(is_parent_ref("3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c"));
+        assert!(!is_parent_ref("3F2B8C1E-7D4A-4E9B-A6C5-0D1E2F3A4B5C"));
+        assert!(!is_parent_ref("3f2b8c1e7d4a4e9ba6c50d1e2f3a4b5c"));
+        assert!(!is_parent_ref("user-1"));
+    }
+
+    #[test]
     fn did_key_shape() {
         assert!(is_did_key(DID));
         assert!(!is_did_key(
@@ -211,7 +237,7 @@ mod tests {
             expires: chrono::Utc::now().timestamp() + 600,
         };
         let (class, child) = (format!("{t}-class"), format!("{t}-child"));
-        let rows = read(&g, &actor("school_admin"), &class, &child)
+        let rows = read(&g, &actor("school_admin"), &class, &child, "")
             .await
             .unwrap();
         assert_eq!(
@@ -237,12 +263,58 @@ mod tests {
             .unwrap();
         assert_eq!(links, 1);
         assert!(
-            read(&g, &actor("school_admin"), &class, &format!("{t}-peer"))
+            read(&g, &actor("school_admin"), &class, &format!("{t}-peer"), "")
                 .await
                 .unwrap()
                 .is_empty()
         );
-        assert!(read(&g, &actor("teacher"), &class, &child).await.is_err());
+        assert!(read(&g, &actor("teacher"), &class, &child, "").await.is_err());
+
+        // The portal records what it did on Block Identity, per org.
+        use crate::repositories::sis_repository::{save_parent_gate as save, ParentGateChange as C};
+        const ORG: &str = "did:key:z6MkkaFZWLrQk2brMG7pkXhRmNFjHs1tQtNALDSWJFFgdC6h";
+        const REF: &str = "3f2b8c1e-7d4a-4e9b-a6c5-0d1e2f3a4b5c";
+        let admin = actor("school_admin");
+        let mum = format!("{t}-mum");
+        let gate = |org: &'static str| {
+            let (g, admin, class, child) = (g.clone(), actor("school_admin"), class.clone(), child.clone());
+            async move {
+                let rows = read(&g, &admin, &class, &child, org).await.unwrap();
+                (rows[0].parent_ref.clone(), rows[0].linked, rows[0].blocked)
+            }
+        };
+        assert_eq!(gate(ORG).await, (None, false, false), "nothing recorded yet");
+        save(&g, &admin, &class, &child, &mum, ORG, REF, C::Linked(DID.into())).await.unwrap();
+        assert_eq!(gate(ORG).await, (Some(REF.into()), true, false));
+        assert_eq!(gate("").await, (None, false, false), "another org sees nothing");
+        save(&g, &admin, &class, &child, &mum, ORG, REF, C::Blocked(true)).await.unwrap();
+        assert_eq!(gate(ORG).await, (Some(REF.into()), true, true));
+        save(&g, &admin, &class, &child, &mum, ORG, REF, C::Blocked(false)).await.unwrap();
+        save(&g, &admin, &class, &child, &mum, ORG, REF, C::Unlinked).await.unwrap();
+        assert_eq!(gate(ORG).await, (Some(REF.into()), false, false));
+        save(&g, &admin, &class, &child, &mum, ORG, REF, C::Linked("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".into())).await.unwrap();
+        assert!(!gate(ORG).await.1, "linked with an older or other DID than the Parent's current one");
+        let gates: i64 = g
+            .execute(query("MATCH(:User {id:$u})-[:HAS_PARENT_GATE]->(p:ParentGate) RETURN count(p) AS n").param("u", mum.clone()))
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get("n")
+            .unwrap();
+        assert_eq!(gates, 1, "one ParentGate per org");
+        let denied = |who: String, student: String, staff: &str| {
+            let (g, admin, class) = (g.clone(), actor(staff), class.clone());
+            async move { save(&g, &admin, &class, &student, &who, ORG, REF, C::Blocked(true)).await }
+        };
+        assert!(denied(format!("{t}-solo"), child.clone(), "school_admin").await.is_err(), "not this child's Parent");
+        assert!(denied(format!("{t}-solo"), format!("{t}-peer"), "school_admin").await.is_err(), "not in this class");
+        assert!(denied(mum.clone(), child.clone(), "teacher").await.is_err());
+        g.run(query("MATCH(:User {id:$u})-[:HAS_PARENT_GATE]->(p:ParentGate) DETACH DELETE p").param("u", mum))
+            .await
+            .unwrap();
         g.run(query("MATCH(n) WHERE n.bi_test=$t DETACH DELETE n").param("t", t.clone()))
             .await
             .unwrap();

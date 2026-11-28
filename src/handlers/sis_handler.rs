@@ -149,10 +149,18 @@ pub struct BlockIdentityParentsResponse {
     pub items: Vec<sis_repository::BlockIdentityParentRow>,
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockIdentityParentsQuery {
+    /// The Block Identity org whose `parentRef`, `linked` and `blocked` to return.
+    pub org_did: Option<String>,
+}
+
 /// Gate access: Block Identity DIDs the student's Parents linked from the Parent app.
 #[utoipa::path(
     get,
     path = "/api/leads/v1/admin/sis/sections/{section_id}/students/{student_id}/block-identity-parents",
+    params(BlockIdentityParentsQuery),
     responses(
         (status = 200, body = ApiResponse<BlockIdentityParentsResponse>),
         (status = 400),
@@ -165,22 +173,94 @@ pub async fn admin_block_identity_parents_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((section_id, student_id)): Path<(String, String)>,
+    Query(q): Query<BlockIdentityParentsQuery>,
 ) -> (StatusCode, Json<ApiResponse<BlockIdentityParentsResponse>>) {
     use crate::repositories::lead_repository::RepositoryError;
-    use crate::school_portal::model::identifier;
+    use crate::school_portal::{block_identity::is_org_did, model::identifier};
     let admin = match require_staff(&state, &headers).await {
         Ok(actor) => actor,
         Err((c, m)) => return (c, Json(ApiResponse::error(&m, c.as_u16() as i32))),
     };
-    if !identifier(&section_id) || !identifier(&student_id) {
+    let org = q.org_did.unwrap_or_default();
+    if !identifier(&section_id) || !identifier(&student_id) || !(org.is_empty() || is_org_did(&org)) {
         return academic_failure(RepositoryError::DbError("INVALID_INPUT".into()));
     }
     let read = sis_repository::list_block_identity_parents;
-    match read(&state.graph, &admin, &section_id, &student_id).await {
+    match read(&state.graph, &admin, &section_id, &student_id, &org).await {
         Ok(items) => (
             StatusCode::OK,
             Json(ApiResponse::success(BlockIdentityParentsResponse { items })),
         ),
+        Err(e) => academic_failure(e),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ParentGateAction {
+    Link,
+    Unlink,
+    Block,
+    Unblock,
+}
+
+/// What the admin portal just did on Block Identity for this Parent of this student.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParentGateRequest {
+    pub org_did: String,
+    /// Returned by Block Identity's link-parent call.
+    pub parent_ref: String,
+    pub action: ParentGateAction,
+    /// The wallet DID that was linked (`link` only).
+    pub did: Option<String>,
+}
+
+/// Gate access: records a Block Identity link, unlink, block or unblock of a Parent, so the
+/// portal can show it and block by `parentRef` later. Owners and school admins of the class.
+#[utoipa::path(
+    put,
+    path = "/api/leads/v1/admin/sis/sections/{section_id}/students/{student_id}/block-identity-parents/{parent_user_id}/gate",
+    request_body = ParentGateRequest,
+    responses(
+        (status = 200, body = ApiResponse<serde_json::Value>),
+        (status = 400),
+        (status = 403),
+        (status = 404)
+    ),
+    security(("bearer_auth" = []))
+)]
+pub async fn admin_parent_gate_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((section_id, student_id, parent_user_id)): Path<(String, String, String)>,
+    body: Result<Json<ParentGateRequest>, axum::extract::rejection::JsonRejection>,
+) -> (StatusCode, Json<ApiResponse<serde_json::Value>>) {
+    use crate::repositories::lead_repository::RepositoryError;
+    use crate::school_portal::block_identity::{is_did_key, is_org_did, is_parent_ref};
+    use crate::school_portal::model::identifier;
+    use sis_repository::ParentGateChange as Change;
+    let admin = match require_staff(&state, &headers).await {
+        Ok(actor) => actor,
+        Err((c, m)) => return (c, Json(ApiResponse::error(&m, c.as_u16() as i32))),
+    };
+    let invalid = || academic_failure(RepositoryError::DbError("INVALID_INPUT".into()));
+    let Ok(Json(r)) = body else { return invalid() };
+    let change = match (r.action, r.did) {
+        (ParentGateAction::Link, Some(did)) if is_did_key(&did) => Change::Linked(did),
+        (ParentGateAction::Unlink, None) => Change::Unlinked,
+        (ParentGateAction::Block, None) => Change::Blocked(true),
+        (ParentGateAction::Unblock, None) => Change::Blocked(false),
+        _ => return invalid(),
+    };
+    let ids = [&section_id, &student_id, &parent_user_id];
+    if !ids.iter().all(|id| identifier(id)) || !is_org_did(&r.org_did) || !is_parent_ref(&r.parent_ref) {
+        return invalid();
+    }
+    let save = sis_repository::save_parent_gate;
+    let (org, parent_ref) = (&r.org_did, &r.parent_ref);
+    match save(&state.graph, &admin, &section_id, &student_id, &parent_user_id, org, parent_ref, change).await {
+        Ok(()) => (StatusCode::OK, Json(ApiResponse::success(serde_json::json!({"saved": true})))),
         Err(e) => academic_failure(e),
     }
 }

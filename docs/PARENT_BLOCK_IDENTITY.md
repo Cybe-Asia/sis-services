@@ -40,10 +40,34 @@ it), and only while the student is an active member of the class. Eligible Paren
 linked a DID, at most 10:
 
 ```json
-{ "data": { "items": [ { "parentUserId": "…", "parentName": "…", "did": "did:key:z6Mk…", "verifiablePresentation": "…" } ] } }
+{ "data": { "items": [ { "parentUserId": "…", "parentName": "…", "did": "did:key:z6Mk…", "verifiablePresentation": "…",
+  "parentRef": "…" | null, "linked": false, "blocked": false } ] } }
 ```
 
-400 invalid ids, 401, 403 (teacher, other school), 404 unknown class, 503. Other Parents never see a DID.
+Optional query `?orgDid=did:key:z…` (the portal's Block Identity org): `parentRef`, `linked` and `blocked` are what
+the portal recorded for that org (below); without it they are `null`/`false`. `linked` is true only while the
+student was linked with the Parent's current DID (a new wallet DID needs a new link).
+
+400 invalid ids or `orgDid`, 401, 403 (teacher, other school), 404 unknown class, 503. Other Parents never see a DID.
+
+## Admin: `PUT …/students/{studentId}/block-identity-parents/{parentUserId}/gate`
+
+Same path prefix, same access, and the student must be an active member of the class. The admin portal calls it
+after each Block Identity call that succeeded, so it can show the state and block by `parentRef` later:
+
+```json
+{ "orgDid": "did:key:z…", "parentRef": "<uuid from link-parent>", "action": "link" | "unlink" | "block" | "unblock",
+  "did": "did:key:z6Mk… (link only: the DID it linked)" }
+```
+
+- Stored as `(:User)-[:HAS_PARENT_GATE]->(:ParentGate {org_did, parent_ref, links, blocked})`, one per Parent and
+  org. `links` holds `"<studentId> <did>"` per linked student; `blocked` is per Parent and org (Block Identity
+  blocks the Parent, not one child). Each write sets `parent_ref` to the one sent.
+- Audited as `SISAcademicAudit` `block_identity.parent_linked|parent_unlinked|parent_blocked|parent_unblocked`.
+- 200 `{"saved":true}`; 400 bad ids, `orgDid`, `parentRef` (lowercase UUID), action or `did`; 403 not an
+  eligible Parent of that student, student not in the class, teacher, other school; 404 unknown class; 503.
+- It records the portal's calls; Block Identity stays the authority. If the record fails after Block Identity
+  succeeded, the portal says so and the staff member repeats the action (idempotent on both sides).
 
 ## Not done
 

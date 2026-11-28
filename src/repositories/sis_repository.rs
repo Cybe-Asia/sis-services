@@ -425,15 +425,23 @@ pub struct BlockIdentityParentRow {
     pub parent_name: String,
     pub did: String,
     pub verifiable_presentation: String,
+    /// Block Identity's id for this Parent in the asked org (`orgDid`), once the portal linked them.
+    pub parent_ref: Option<String>,
+    /// Linked to this student in that org with the DID above (false after a new wallet DID).
+    pub linked: bool,
+    /// Blocked from parent gate passes in that org.
+    pub blocked: bool,
 }
 
 /// Gate access (Owners and school admins only, by role: no capability grants it): the linked
-/// DIDs of `student`'s eligible Parents, only while the student is an active member of the class.
+/// DIDs of `student`'s eligible Parents, only while the student is an active member of the class,
+/// with what the portal recorded for Block Identity org `org_did` (empty: nothing recorded).
 pub async fn list_block_identity_parents(
     graph: &Graph,
     actor: &AdminActor,
     section_id: &str,
     student_id: &str,
+    org_did: &str,
 ) -> Result<Vec<BlockIdentityParentRow>, RepositoryError> {
     let eligible = crate::school_portal::repository::PARENT_ELIGIBLE;
     let q = query(&format!(
@@ -441,12 +449,16 @@ pub async fn list_block_identity_parents(
          MATCH (s:Student {{studentId: $student}})-[:ENROLLED_AS]->(e) WHERE {CHILD} \
          MATCH (u:User)-[:HAS_APPLICATION]->(l:Lead)-[:HAS_STUDENT]->(s) WHERE {eligible} \
          MATCH (u)-[:HAS_BLOCK_IDENTITY]->(b:ParentBlockIdentity) \
-         WITH u, b, [n IN collect(DISTINCT l.parent_name) WHERE coalesce(n, '') <> ''] AS names \
+         OPTIONAL MATCH (u)-[:HAS_PARENT_GATE]->(g:ParentGate {{org_did: $org}}) \
+         WITH u, b, g, [n IN collect(DISTINCT l.parent_name) WHERE coalesce(n, '') <> ''] AS names \
          RETURN u.id AS parentUserId, coalesce(names[0], '') AS parentName, b.did AS did, \
-           b.presentation AS presentation ORDER BY parentName, did LIMIT 10"
+           b.presentation AS presentation, g.parent_ref AS parentRef, \
+           coalesce(g.blocked, false) AS blocked, \
+           ($student + ' ' + b.did) IN coalesce(g.links, []) AS linked ORDER BY parentName, did LIMIT 10"
     ))
     .param("id", section_id.to_string())
-    .param("student", student_id.to_string());
+    .param("student", student_id.to_string())
+    .param("org", org_did.to_string());
     let rs = execute(graph, actor, &[], Resource::Section(section_id), q, None, None).await?;
     Ok(rs
         .into_iter()
@@ -456,9 +468,64 @@ pub async fn list_block_identity_parents(
                 parent_name: row.get("parentName").unwrap_or_default(),
                 did: row.get("did").ok()?,
                 verifiable_presentation: row.get("presentation").ok()?,
+                parent_ref: row.get("parentRef").ok(),
+                linked: row.get("linked").unwrap_or_default(),
+                blocked: row.get("blocked").unwrap_or_default(),
             })
         })
         .collect())
+}
+
+/// What the portal just did on Block Identity for one Parent of one student.
+pub enum ParentGateChange {
+    /// Linked to the student with this wallet DID.
+    Linked(String),
+    Unlinked,
+    Blocked(bool),
+}
+
+/// Gate access write after a Block Identity link, unlink, block or unblock: keeps the Parent's
+/// `parentRef` per org (`(:User)-[:HAS_PARENT_GATE]->(:ParentGate {org_did})`), the students linked
+/// with which DID (`links`: "studentId did"), and the blocked flag. Same scope as the read; the
+/// Parent must be an eligible Parent of the student, else FORBIDDEN.
+#[allow(clippy::too_many_arguments)]
+pub async fn save_parent_gate(
+    graph: &Graph,
+    actor: &AdminActor,
+    section_id: &str,
+    student_id: &str,
+    parent_user_id: &str,
+    org_did: &str,
+    parent_ref: &str,
+    change: ParentGateChange,
+) -> Result<(), RepositoryError> {
+    let eligible = crate::school_portal::repository::PARENT_ELIGIBLE;
+    let others = "[x IN g.links WHERE NOT x STARTS WITH $student + ' ']";
+    let (set, action, did) = match change {
+        ParentGateChange::Linked(did) => (format!("g.links={others}+($student+' '+$did)"), "block_identity.parent_linked", did),
+        ParentGateChange::Unlinked => (format!("g.links={others}"), "block_identity.parent_unlinked", String::new()),
+        ParentGateChange::Blocked(true) => ("g.blocked=true".into(), "block_identity.parent_blocked", String::new()),
+        ParentGateChange::Blocked(false) => ("g.blocked=false".into(), "block_identity.parent_unblocked", String::new()),
+    };
+    // Locking the Parent first makes concurrent writes for one Parent MERGE one ParentGate per org.
+    let q = query(&format!(
+        "OPTIONAL MATCH (u:User {{id: $parent}})-[:HAS_APPLICATION]->(l:Lead)-[:HAS_STUDENT]->(:Student {{studentId: $student}}) \
+         WHERE {eligible} WITH DISTINCT u \
+         FOREACH (_ IN CASE WHEN u IS NULL THEN [] ELSE [1] END | SET u.id = u.id \
+           MERGE (u)-[:HAS_PARENT_GATE]->(g:ParentGate {{org_did: $org}}) \
+           ON CREATE SET g.links = [], g.blocked = false, g.created_at = datetime() \
+           SET g.parent_ref = $ref, g.updated_at = datetime(), {set}) \
+         RETURN CASE WHEN u IS NULL THEN 0 ELSE 1 END AS n"
+    ))
+    .param("parent", parent_user_id.to_string())
+    .param("student", student_id.to_string())
+    .param("org", org_did.to_string())
+    .param("ref", parent_ref.to_string())
+    .param("did", did);
+    let students = [student_id.to_string()];
+    let action = Some((action, section_id));
+    execute(graph, actor, &[], Resource::Section(section_id), q, action, Some((&students, true))).await?;
+    Ok(())
 }
 
 /// Parent-facing: find Sections (plus parent-friendly context) for every
