@@ -83,7 +83,7 @@
     "src/handlers/auth_helper.rs": "273ddec561d8a55da6dd1646618404c91c79f15283984f4e02016463f45bf0a7",
     "src/handlers/mod.rs": "9c772fe95d3c6480debf8649293243d90d26be7a1896c38723a84b7861eed976",
     "src/handlers/parent_request_handler.rs": "104f782dad9d2cb35feee02c140e1170a59016ef6b4fbe62a39502ef561293af",
-    "src/handlers/sis_handler.rs": "36f715cbc0dde3fc19a911e9b56786f9ea86235bec98a04174a9e5f5d5a8c59e",
+    "src/handlers/sis_handler.rs": "0bb2a1290f744ffacf88edb72e70d7af53062cfbea5467e16430cc08b27b0836",
     "src/learning_access.rs": "2cfe71993446e58ea0c7ea8611503aa46042180cea8c0f5ca430fe1b9affb80d",
     "src/learning_access/class_meetings.rs": "17e25ffc8c65f415d839c6e8dc729fab14601f7aca6f684e71f08e5c4652e2c5",
     "src/learning_access/context.rs": "2aa626c96838bea67602ba45638cb73c0c795daba12caf664b238b86abfd4b79",
@@ -117,12 +117,12 @@
     "src/repositories/lead_repository.rs": "62aef55e408527460d6d5e5a0c83891428e0cc43c249e38bdce271dc7d6fb932",
     "src/repositories/mod.rs": "60104ab096833a60f9293da74cabbe46cfbaee512ce98bd4f7e8c289bb0bfe0b",
     "src/repositories/parent_request_repository.rs": "abf80c2c13cd6d8686b29b87d2cccf1c99de37c76c138515a02b13296d7e1f12",
-    "src/repositories/sis_repository.rs": "4626e2e6a4c8c01582510df8796c66b059df25f04a94caea33e8332c7df53398",
+    "src/repositories/sis_repository.rs": "02be955a5293e7f179db59c057fcb06893bac35f7dc33f48756af6ecb005b35c",
     "src/repositories/sis_repository/admin_boundary.rs": "d05239bf896b3a3b9d1edeabc4bc964d5fa3bce7283426b0763950a396954721",
     "src/repositories/sis_repository/admin_boundary/tests.rs": "a8ddd1ad37b934d34e70b0743c72364d382bebdb1e75f89b785518f81b25f634",
     "src/repositories/user_repository.rs": "93a6d95a0af780f316e3cddfebca2c0c46a769f19327fe8065339f35e7e869ae",
     "src/routes/mod.rs": "1d51e6d20baca3cf7af1a180d8fb610f502da08b173a78b8334420031e90bfae",
-    "src/routes/sis_routes.rs": "ec2c2e91b098544505a6c43ca0ec9adf3c27105ff0a91d920dedc253de7a3cdd",
+    "src/routes/sis_routes.rs": "afbe644429a2586dee4fcf4cd61086082d6f5aaf7325922e98ff41fdc4133c38",
     "src/school_articles/cover.rs": "80adc36c9a088fca4cf117387a8b397074cd9956d473605468b0175f52a1ffd9",
     "src/school_articles/mod.rs": "706bc8ea45e4397e294dfc5d8260d99f0fd2b2aadccfbdf9deb32245df5350bb",
     "src/school_articles/model.rs": "0c7d6198368bdfba92c7f61d874e25af61c0a290cc9e1dbed8e803b15cfc0e56",
@@ -180,7 +180,7 @@
     "src/student_push/database_tests.rs": "1af5c0f61d4cadbfef05bb01ebce75ffb499956fb6a7d9b51845922d1412910c",
     "src/student_push/repository.rs": "b62085fd7833acaf8611fcc3e1a8b85104d6fd363d4e25087523bdfe94d12ae2",
     "src/student_push/tests.rs": "17ac6e5f597c4d3db0cda9d442f8aa3a6210018f8bef09a5d811a12d03b2ac93",
-    "src/school_portal/block_identity.rs": "87305793394ab9660862e30a50f26f26e859ed4e3715f9b6292cadd56417058d"
+    "src/school_portal/block_identity.rs": "709002f1a0e7eeaa6b28c30f24b68a22811ee2858b4f9fb8cfead9e5965bb231"
   },
   "testedRuntimeFreeze": {
     "Cargo.lock": "0e912aecca4edad25752a70f20b022e9774b8fb5d66f776eabba3617e40be888",
