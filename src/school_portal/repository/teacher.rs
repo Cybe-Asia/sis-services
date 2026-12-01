@@ -184,23 +184,34 @@ async fn publish_write(
     live: Option<(&crate::config::config::AppConfig, &HeaderMap)>,
 ) -> Result<bool, Error> {
     let grade = if let PublishedRecord::Grade {
-        subject,
         term,
         score,
         maximum,
         ..
     } = input
     {
-        Some((subject, term, *score, *maximum))
+        Some((term, *score, *maximum))
     } else {
         None
+    };
+    let subject = match input {
+        PublishedRecord::Grade { subject, .. } | PublishedRecord::Project { subject, .. } => {
+            Some(subject)
+        }
+        _ => None,
+    };
+    // A class grant alone covers every subject; a subject record also needs the teacher to teach that subject there.
+    let subject_scope = if subject.is_some() {
+        "(homeroom OR management OR EXISTS { MATCH(ta:TeachingAssignment {staff_member_id:t.id,section_id:sec.section_id,school_id:sec.school_id,tenant_id:sec.tenant_id,status:'active'}) WHERE toLower(ta.subject)=toLower($subject) AND (sec.academic_year IS NULL OR ta.academic_year=sec.academic_year) }) AND "
+    } else {
+        ""
     };
     let grade_write = if grade.is_some() {
         " WITH t,sec,r MATCH(student:Student {studentId:$student}) FOREACH(ignore IN CASE WHEN r.write_attempt=$attempt THEN [1] ELSE [] END | MERGE(g:GradeEntry {section_id:sec.section_id,applicant_student_id:$student,subject:$subject,term:$term}) ON CREATE SET g.entry_id='GRADE-'+randomUUID() SET g.score=$score,g.max_score=$maximum,g.recorded_at=datetime(),g.recorded_by=t.id MERGE(student)-[:HAS_GRADE]->(g))"
     } else {
         ""
     };
-    let body=format!("WHERE $student='' OR EXISTS {{ {ENROLLED} WHERE s.studentId=$student }} MERGE(r:SchoolPublishedRecord {{key:sec.section_id+'|'+$kind+'|'+$id}}) ON CREATE SET r.write_attempt=$attempt,r.payload=$payload,r.kind=$kind,r.student_id=$student,r.created_at=datetime(),r.actor_id=t.id WITH t,sec,r WHERE r.payload=$payload MERGE(r)-[:FOR_SECTION]->(sec) {grade_write} MERGE(a:SchoolPortalAudit {{id:'record|'+r.key}}) ON CREATE SET a.actor_id=t.id,a.actor_role=$actor_role,a.school_id=sec.school_id,a.tenant_id=sec.tenant_id,a.section_id=sec.section_id,a.kind=$kind,a.created_at=datetime() RETURN true AS saved");
+    let body=format!("WHERE {subject_scope}($student='' OR EXISTS {{ {ENROLLED} WHERE s.studentId=$student }}) MERGE(r:SchoolPublishedRecord {{key:sec.section_id+'|'+$kind+'|'+$id}}) ON CREATE SET r.write_attempt=$attempt,r.payload=$payload,r.kind=$kind,r.student_id=$student,r.created_at=datetime(),r.actor_id=t.id WITH t,sec,r WHERE r.payload=$payload MERGE(r)-[:FOR_SECTION]->(sec) {grade_write} MERGE(a:SchoolPortalAudit {{id:'record|'+r.key}}) ON CREATE SET a.actor_id=t.id,a.actor_role=$actor_role,a.school_id=sec.school_id,a.tenant_id=sec.tenant_id,a.section_id=sec.section_id,a.kind=$kind,a.created_at=datetime() RETURN true AS saved");
     let mut q = teacher_query(
         member,
         &body,
@@ -218,9 +229,11 @@ async fn publish_write(
     .param("id", input.id())
     .param("payload", serde_json::to_string(input)?)
     .param("attempt", uuid::Uuid::new_v4().to_string());
-    if let Some((subject, term, score, maximum)) = grade {
+    if let Some(subject) = subject {
+        q = q.param("subject", subject.clone());
+    }
+    if let Some((term, score, maximum)) = grade {
         q = q
-            .param("subject", subject.clone())
             .param("term", term.clone())
             .param("score", score)
             .param("maximum", maximum);

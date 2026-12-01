@@ -499,3 +499,57 @@ async fn approved_leave_excuses_school_days_without_overwriting() {
     ]);
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn subject_records_need_that_subject_assignment() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert_eq!(uri, "127.0.0.1:3223");
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password")
+        .await
+        .unwrap();
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+    repo::init(&g).await.unwrap();
+    g.run(query("CREATE(:StaffMember {id:'homeroom',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'maths',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(sec:Section {section_id:'class',name:'7A',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active',homeroom_staff_member_id:'homeroom'}) CREATE(:LearningTeachingGrant {staff_member_id:'maths',section_id:'class',school_id:'school',tenant_id:'tenant',status:'ACTIVE'}) CREATE(:TeachingAssignment {staff_member_id:'maths',section_id:'class',school_id:'school',tenant_id:'tenant',academic_year:'2026/2027',subject:'mathematics',status:'active'}) CREATE(:TeachingAssignment {staff_member_id:'maths',section_id:'class',school_id:'school',tenant_id:'tenant',academic_year:'2026/2027',subject:'physics',status:'ended'}) CREATE(:TeachingAssignment {staff_member_id:'maths',section_id:'class',school_id:'school',tenant_id:'tenant',academic_year:'2025/2026',subject:'chemistry',status:'active'}) CREATE(s:Student {studentId:'child'})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:'school',tenant_id:'tenant'})-[:ENROLLED_IN]->(sec) CREATE(s)-[:HAS_GRADE]->(:GradeEntry {entry_id:'science',section_id:'class',applicant_student_id:'child',subject:'science',term:'T1',score:90.0,max_score:100.0})")).await.unwrap();
+    let staff = |id: &str| Teacher {
+        active: true,
+        staff_member_id: id.into(),
+        roles: vec!["teacher".into()],
+        school_ids: vec!["school".into()],
+        tenant_ids: vec!["tenant".into()],
+    };
+    let grade = |id: &str, subject: &str| PublishedRecord::Grade {
+        id: id.into(),
+        student_id: "child".into(),
+        subject: subject.into(),
+        term: "T1".into(),
+        score: 10.0,
+        maximum: 100.0,
+        detail: None,
+    };
+    let project = |subject: &str| PublishedRecord::Project {
+        id: format!("project-{subject}"),
+        student_id: "child".into(),
+        title: "Model".into(),
+        subject: subject.into(),
+        summary: "Progress".into(),
+        state: "in_progress".into(),
+    };
+    let maths = staff("maths");
+    // Another subject, an ended assignment and last year's assignment are refused; the science score stays.
+    for subject in ["science", "physics", "chemistry"] {
+        assert!(!repo::publish(&g, &maths, "class", &grade(subject, subject)).await.unwrap());
+        assert!(!repo::publish(&g, &maths, "class", &project(subject)).await.unwrap());
+    }
+    let mut rows = g.execute(query("MATCH(e:GradeEntry {subject:'science'}) RETURN e.score AS score, count{ MATCH(r:SchoolPublishedRecord) } AS records")).await.unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<f64>("score").unwrap(), 90.0);
+    assert_eq!(row.get::<i64>("records").unwrap(), 0);
+    // The subject taught (any case) and the homeroom for any subject are allowed.
+    assert!(repo::publish(&g, &maths, "class", &grade("maths", "Mathematics")).await.unwrap());
+    assert!(repo::publish(&g, &maths, "class", &project("mathematics")).await.unwrap());
+    assert!(repo::publish(&g, &staff("homeroom"), "class", &grade("science", "science")).await.unwrap());
+    let mut rows = g.execute(query("MATCH(e:GradeEntry {subject:'science'}) RETURN e.score AS score")).await.unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<f64>("score").unwrap(), 10.0);
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+}
