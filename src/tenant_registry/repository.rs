@@ -1,5 +1,6 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
-//! tenant (and its schools) run one at a time; host and tenant-id uniqueness are also graph constraints.
+//! tenant (and its schools) run one at a time; tenant-id, host and staff email domain uniqueness are also graph
+//! constraints.
 use super::model::{Brand, ProfileInput, SchoolInput, Status, TenantInput};
 use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
@@ -12,6 +13,7 @@ pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
     for statement in include_str!("../../migrations/0010_tenant_registry.cypher")
         .split(';')
         .chain(include_str!("../../migrations/0011_tenant_brand_letterhead.cypher").split(';'))
+        .chain(include_str!("../../migrations/0012_tenant_staff_email_domains.cypher").split(';'))
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -39,12 +41,14 @@ struct SchoolRow {
 
 const VIEW: &str = "OPTIONAL MATCH (t)-[:SERVES_HOST]->(h:TenantHost) WITH t, h ORDER BY h.host \
 WITH t, collect(h.host) AS hosts \
-OPTIONAL MATCH (s:School {tenant_id:t.tenant_id})-[:BELONGS_TO_TENANT]->(t) WITH t, hosts, s ORDER BY s.school_id \
+OPTIONAL MATCH (t)-[:STAFF_EMAIL_DOMAIN]->(d:TenantStaffEmailDomain) WITH t, hosts, d ORDER BY d.domain \
+WITH t, hosts, collect(d.domain) AS domains \
+OPTIONAL MATCH (s:School {tenant_id:t.tenant_id})-[:BELONGS_TO_TENANT]->(t) WITH t, hosts, domains, s ORDER BY s.school_id \
 RETURN t.tenant_id AS tenant_id, t.name AS name, t.status AS status, t.plan AS plan, \
 coalesce(t.entitlements, []) AS entitlements, t.display_name AS display_name, t.logo_url AS logo_url, \
 t.primary_color AS primary_color, t.secondary_color AS secondary_color, t.accent_color AS accent_color, \
 t.short_name AS short_name, coalesce(t.letterhead_lines, []) AS letterhead_lines, t.email_colour AS email_colour, \
-t.version AS version, hosts, \
+t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
@@ -68,6 +72,7 @@ fn view(row: &Row) -> Result<Value, Failure> {
             "emailColour": text("email_colour")?,
         },
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
+        "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
             "schoolId": s.school_id, "name": s.name, "code": s.code,
@@ -108,6 +113,12 @@ pub async fn page(graph: &Graph, after: Option<&str>, limit: i64) -> Result<(Vec
 pub async fn by_host(graph: &Graph, host: &str) -> Result<Option<Value>, Failure> {
     let q = format!("MATCH (:TenantHost {{host:$host}})<-[:SERVES_HOST]-(t:Tenant) {VIEW}");
     one(graph, query(&q).param("host", host)).await
+}
+
+/// The tenant owning a staff email domain (Auth staff sign-in, ADR 0029).
+pub async fn by_staff_email_domain(graph: &Graph, domain: &str) -> Result<Option<Value>, Failure> {
+    let q = format!("MATCH (:TenantStaffEmailDomain {{domain:$domain}})<-[:STAFF_EMAIL_DOMAIN]-(t:Tenant) {VIEW}");
+    one(graph, query(&q).param("domain", domain)).await
 }
 
 /// The brand fields both writes replace; pair with `brand_params`.
@@ -157,6 +168,26 @@ async fn lock(tx: &mut Txn, tenant: &str) -> Result<Option<(i64, Option<Status>)
     Ok(Some((row.get("version").map_err(unavailable)?, Status::parse(&status))))
 }
 
+/// A value one tenant owns through its own unique node: hosts and staff email domains.
+struct Owned {
+    label: &'static str,
+    key: &'static str,
+    rel: &'static str,
+}
+const HOSTS: Owned = Owned { label: "TenantHost", key: "host", rel: "SERVES_HOST" };
+const DOMAINS: Owned = Owned { label: "TenantStaffEmailDomain", key: "domain", rel: "STAFF_EMAIL_DOMAIN" };
+
+/// MERGE on the unique node locks each value before it is checked, so concurrent writes cannot both claim it.
+/// Returns the first value another tenant already owns.
+async fn claim(tx: &mut Txn, tenant: &str, owned: Owned, values: &[String]) -> Result<Option<String>, Failure> {
+    let Owned { label, key, rel } = owned;
+    let q = query(&format!("UNWIND $values AS value MERGE (n:{label} {{{key}:value}}) WITH n \
+        MATCH (n)<-[:{rel}]-(o:Tenant) WHERE o.tenant_id<>$tenant RETURN n.{key} AS value ORDER BY value"))
+        .param("values", values.to_vec())
+        .param("tenant", tenant);
+    first(tx, q).await?.map(|row| row.get::<String>("value").map_err(unavailable)).transpose()
+}
+
 /// Creates the tenant (`expectedVersion` 0, status `trial`) or replaces its fields. Hosts must be free.
 pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Result<(), Failure> {
     let tenant = tenant.to_owned();
@@ -179,14 +210,11 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Res
                     return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
                 }
             }
-            // MERGE on the unique host locks each host before it is checked.
-            let taken = query("UNWIND $hosts AS host MERGE (h:TenantHost {host:host}) WITH h \
-                MATCH (h)<-[:SERVES_HOST]-(o:Tenant) WHERE o.tenant_id<>$tenant RETURN h.host AS host ORDER BY host")
-                .param("hosts", input.hosts.clone())
-                .param("tenant", tenant.as_str());
-            if let Some(row) = first(tx, taken).await? {
-                let host: String = row.get("host").map_err(unavailable)?;
+            if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
                 return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
+            }
+            if let Some(domain) = claim(tx, &tenant, DOMAINS, &input.staff_email_domains).await? {
+                return Err(refuse(StatusCode::CONFLICT, "STAFF_EMAIL_DOMAIN_TAKEN", json!({"staffEmailDomain": domain})));
             }
             let write = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) \
                 SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, {BRAND_SET}, \
@@ -199,7 +227,13 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Res
                 .param("plan", input.plan.clone())
                 .param("entitlements", input.entitlements.clone())
                 .param("hosts", input.hosts.clone());
-            tx.run(write).await.map_err(unavailable)
+            tx.run(write).await.map_err(unavailable)?;
+            let domains = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+                OPTIONAL MATCH (t)-[r:STAFF_EMAIL_DOMAIN]->(old:TenantStaffEmailDomain) WHERE NOT old.domain IN $domains DELETE r, old \
+                WITH DISTINCT t UNWIND $domains AS domain MATCH (d:TenantStaffEmailDomain {domain:domain}) MERGE (t)-[:STAFF_EMAIL_DOMAIN]->(d)")
+                .param("tenant", tenant.as_str())
+                .param("domains", input.staff_email_domains.clone());
+            tx.run(domains).await.map_err(unavailable)
         })
     })
     .await

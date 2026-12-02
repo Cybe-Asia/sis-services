@@ -2,13 +2,16 @@
 
 ADR 0029 Decision 2 (ticket T1): SIS owns the list of tenants (foundations) and the schools under them. The platform
 API changes it; every other service only reads it. Code: `src/tenant_registry/`, migrations
-`migrations/0010_tenant_registry.cypher` and `0011_tenant_brand_letterhead.cypher` (run at every start-up).
+`migrations/0010_tenant_registry.cypher`, `0011_tenant_brand_letterhead.cypher` and `0012_tenant_staff_email_domains.cypher`
+(run at every start-up).
 
 ## Graph
 
 - `(:Tenant {tenant_id, name, status, plan, entitlements, display_name, logo_url, primary_color, secondary_color,
   accent_color, short_name, letterhead_lines, email_colour, version, created_at, updated_at, status_changed_at})`, `tenant_id` unique.
 - `(:Tenant)-[:SERVES_HOST]->(:TenantHost {host})`, `host` unique, so one host belongs to at most one tenant.
+- `(:Tenant)-[:STAFF_EMAIL_DOMAIN]->(:TenantStaffEmailDomain {domain})`, `domain` unique, so one staff email domain
+  belongs to at most one tenant (also under concurrent writes: each write MERGEs the domain node, which locks it).
 - `(:School {tenant_id, school_id, school_name, school_code, grade_from, grade_to, status})-[:BELONGS_TO_TENANT]->(:Tenant)`.
   Existing School nodes keep their ids and properties; the registry only adds the link and fills empty fields.
 - Integration secrets (WhatsApp, SMTP, payment gateway) are not stored here yet (T6/T7, ADR 0029 Decision 8).
@@ -25,6 +28,7 @@ The migration registers `TENANT-001` once, as status `active`:
 | short name | `IIEC` | admission-services offer email subject `IIEC \| Surat Penawaran…` and signature `Tim Admissions IIEC` (`offer_letter.rs`) |
 | letterhead lines | `IIEC SCHOOL`, `Admissions Office` | admission-services offer letter PDF header (`offer_letter_pdf.rs`) |
 | email colour | `#16273b` | admission-services `branded_email.rs` (ink and button colour) |
+| staff email domains | `iiec.school` | `GOOGLE_STAFF_DOMAIN` is not set in gitops (`hostinger/prod`, `lab/staging`), so Auth uses its default `iiec.school` (auth-services `src/config/config.rs`); same as `hostedDomain` in both Staff SSO client catalogs |
 | hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
 | plan, entitlements | empty | not defined before phase 1 |
 
@@ -33,6 +37,8 @@ Every `School {tenant_id:'TENANT-001'}` is linked to it at each start-up. `SCH-I
 `LEARNING_SCHOOLS`). Once registered, the tenant row and its hosts are never rewritten by the migration, so edits
 through the API survive restarts. `0011` fills short name, letterhead and email colour of TENANT-001 where they are
 empty, once (`brand_text_filled_at`), and raises `version` by one; a field later cleared through the API stays clear.
+`0012` adds `iiec.school` to TENANT-001 only while it has no staff email domain and no other tenant owns it, and
+raises `version` by one; an edit through the platform API is never overwritten.
 The lead verification, magic-link, rejection and staff-invite emails sign `TWSI` (the `twsi.school` platform domain),
 not the school brand, so `TWSI` is not the short name.
 
@@ -78,13 +84,14 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
             "letterhead": {"lines": ["YAYASAN CONTOH", "Admissions Office"]},  // ≤ 5 lines, each 1–120 characters
             "emailColour": "#16273b"},               // email ink and button colour
                                                      // every brand field optional; absent emailColour = consumer default
-  "hosts": ["contoh.example.id"]             // up to 32 host names, lower-cased, no scheme or port
+  "hosts": ["contoh.example.id"],            // up to 32 host names, lower-cased, no scheme or port
+  "staffEmailDomains": ["contoh.example.id"] // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
 }
 ```
 
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
-tenant serves), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts left out of the
-list are released. The PUT replaces every field, brand included: a brand field left out is cleared, so send back
+tenant serves), `STAFF_EMAIL_DOMAIN_TAKEN` (with the `staffEmailDomain` another tenant owns), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts and staff email
+domains left out of their lists are released. The PUT replaces every field, brand included: a brand field left out is cleared, so send back
 what the read returned.
 
 ### `POST /api/v1/sis-service/platform/tenants/{tenantId}/status`
@@ -108,16 +115,19 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
 - `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…}}`
-  (brand as in the platform API). `status`, `plan`, `entitlements` and `hosts` are platform-only: naming them answers
-  `400 INVALID_INPUT`. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
+  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts` and `staffEmailDomains` are platform-only
+  (the domains decide who can sign in): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
 ## Read API (other services)
 
 - `GET /api/v1/sis-service/internal/tenants/{tenantId}`
 - `GET /api/v1/sis-service/internal/tenants?host=parent.twsi.school`
+- `GET /api/v1/sis-service/internal/tenants?staffEmailDomain=iiec.school`: the tenant owning the domain of a staff
+  Google Workspace email (Auth staff sign-in, create and import). Lower-cased before the lookup.
 
-`404 TENANT_NOT_FOUND` for an unknown id or host; the caller refuses the request. `200`:
+Give exactly one of `host` or `staffEmailDomain` (`400 INVALID_INPUT` otherwise). `404 TENANT_NOT_FOUND` for an
+unknown id, host or domain; the caller refuses the request. `200`:
 
 ```json
 {
@@ -126,7 +136,7 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
             "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a",
             "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
             "emailColour": "#16273b"},
-  "hosts": ["elearning.twsi.school", "…"], "version": 1,
+  "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
 }

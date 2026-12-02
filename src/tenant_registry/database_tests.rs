@@ -72,7 +72,8 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     let Json(iiec) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
     assert_eq!(iiec["name"], "IIEC");
     assert_eq!(iiec["status"], "active");
-    assert_eq!(iiec["version"], 2, "0010 registers it, 0011 fills the letterhead fields");
+    assert_eq!(iiec["version"], 3, "0010 registers it, 0011 fills the letterhead fields, 0012 the staff domain");
+    assert_eq!(iiec["staffEmailDomains"], json!(["iiec.school"]));
     assert_eq!(iiec["brand"]["logoUrl"], "/brand/iiec-logo.png");
     assert_eq!(iiec["brand"]["shortName"], "IIEC");
     assert_eq!(iiec["brand"]["letterhead"], json!({"lines":["IIEC SCHOOL","Admissions Office"]}));
@@ -85,16 +86,35 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
             {"schoolId":"SCH-IISS","name":"International Islamic Secondary School","code":"IISS","gradeFrom":7,"gradeTo":9,"status":"active"}
         ])
     );
-    let lookup = |host: &str| {
-        get_by_host(State(s.clone()), read(), Ok(Query(HostLookup { host: host.into() })))
+    let find = |host: Option<&str>, domain: Option<&str>| {
+        let q = Lookup { host: host.map(str::to_owned), staff_email_domain: domain.map(str::to_owned) };
+        get_by_lookup(State(s.clone()), read(), Ok(Query(q)))
     };
+    let lookup = |host: &str| find(Some(host), None);
+    let by_domain = |domain: &str| find(None, Some(domain));
     assert_eq!(lookup("Parent.TWSI.school").await.unwrap()["tenantId"], "TENANT-001");
     assert_eq!(code(lookup("unknown.example.com").await), (404, "TENANT_NOT_FOUND".into()));
     assert_eq!(code(lookup("not a host").await), (400, "INVALID_INPUT".into()));
+    // Staff email domain lookup (Auth staff sign-in): normalised, 404 when unknown, exactly one key.
+    assert_eq!(by_domain("IIEC.school").await.unwrap().0, iiec);
+    assert_eq!(code(by_domain("other.example.id").await), (404, "TENANT_NOT_FOUND".into()));
+    assert_eq!(code(by_domain("@iiec.school").await), (400, "INVALID_INPUT".into()));
+    assert_eq!(code(find(Some("parent.twsi.school"), Some("iiec.school")).await), (400, "INVALID_INPUT".into()));
+    assert_eq!(code(find(None, None).await), (400, "INVALID_INPUT".into()));
+    assert_eq!(code(get_by_lookup(State(s.clone()), token("x"), Ok(Query(Lookup { host: None, staff_email_domain: Some("iiec.school".into()) }))).await).0, 401);
 
     // Callers without the right token are refused, and nothing is written.
     let create = |headers: HeaderMap, v: Value| put_tenant(State(s.clone()), headers, Path("TENANT-002".into()), tenant_body(v));
-    let new = json!({"expectedVersion":0,"name":"Yayasan Contoh","plan":"standard","entitlements":["learning"],"hosts":["contoh.example.id"]});
+    let new = json!({"expectedVersion":0,"name":"Yayasan Contoh","plan":"standard","entitlements":["learning"],"hosts":["contoh.example.id"],
+        "staffEmailDomains":["contoh.example.id"]});
+    // A domain another tenant owns is refused on create, and nothing is written.
+    let mut iiec_domain = new.clone();
+    iiec_domain["staffEmailDomains"] = json!(["contoh.example.id", "IIEC.school"]);
+    let (status, body) = create(admin(), iiec_domain).await.unwrap_err();
+    assert_eq!((status.as_u16(), body.0["error"]["code"].clone()), (409, json!("STAFF_EMAIL_DOMAIN_TAKEN")));
+    assert_eq!(body.0["error"]["staffEmailDomain"], "iiec.school");
+    assert!(repository::by_id(&g, "TENANT-002").await.unwrap().is_none());
+    assert_eq!(code(by_domain("contoh.example.id").await).0, 404, "the refused create left no domain behind");
     assert_eq!(code(create(read(), new.clone()).await).0, 401);
     assert_eq!(code(create(HeaderMap::new(), new.clone()).await).0, 401);
     assert_eq!(code(get_tenant(State(s.clone()), token("x"), Path("TENANT-001".into())).await).0, 401);
@@ -104,28 +124,39 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     let Json(created) = create(admin(), new.clone()).await.unwrap();
     assert_eq!((created["status"].clone(), created["version"].clone()), (json!("trial"), json!(1)));
     assert_eq!(code(create(admin(), new.clone()).await), (409, "TENANT_EXISTS".into()));
-    let stale = json!({"expectedVersion":5,"name":"X"});
+    let stale = json!({"expectedVersion":5,"name":"X","staffEmailDomains":["contoh.example.id"]});
     assert_eq!(code(create(admin(), stale).await), (409, "VERSION_CONFLICT".into()));
-    assert_eq!(code(put_tenant(State(s.clone()), admin(), Path("TENANT-404".into()), tenant_body(json!({"expectedVersion":1,"name":"X"}))).await).0, 404);
+    assert_eq!(code(put_tenant(State(s.clone()), admin(), Path("TENANT-404".into()), tenant_body(json!({"expectedVersion":1,"name":"X","staffEmailDomains":["x.example.id"]}))).await).0, 404);
     assert_eq!(code(put_tenant(State(s.clone()), admin(), Path("tenant-2".into()), tenant_body(new.clone())).await).0, 400);
 
     // Hosts are unique across tenants; a refused update leaves no orphan host behind.
-    let steal = json!({"expectedVersion":1,"name":"Yayasan Contoh","hosts":["contoh.example.id","portal.twsi.school","fresh.example.id"]});
+    let steal = json!({"expectedVersion":1,"name":"Yayasan Contoh","hosts":["contoh.example.id","portal.twsi.school","fresh.example.id"],
+        "staffEmailDomains":["contoh.example.id"]});
     assert_eq!(code(create(admin(), steal).await), (409, "HOST_TAKEN".into()));
     assert!(lookup("fresh.example.id").await.is_err());
     assert_eq!(created["brand"]["letterhead"], json!({"lines":[]}));
     assert_eq!(created["brand"]["shortName"], Value::Null);
     let brand = json!({"displayName":"Contoh","primaryColor":"#112233","shortName":"Contoh",
         "letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"});
-    assert_eq!(code(create(admin(), json!({"expectedVersion":1,"name":"X","brand":{"shortName":"A".repeat(33)}})).await).0, 400);
+    assert_eq!(code(create(admin(), json!({"expectedVersion":1,"name":"X","brand":{"shortName":"A".repeat(33)},"staffEmailDomains":["contoh.example.id"]})).await).0, 400);
+    let steal_domain = json!({"expectedVersion":1,"name":"Yayasan Contoh","staffEmailDomains":["guru.contoh.example.id","iiec.school"]});
+    assert_eq!(code(create(admin(), steal_domain).await), (409, "STAFF_EMAIL_DOMAIN_TAKEN".into()));
+    assert_eq!(code(by_domain("guru.contoh.example.id").await).0, 404, "a refused update leaves no orphan domain");
     let Json(updated) = create(admin(), json!({"expectedVersion":1,"name":"Yayasan Contoh Pendidikan","hosts":["app.contoh.example.id"],
-        "brand":brand.clone()})).await.unwrap();
+        "brand":brand.clone(),"staffEmailDomains":["guru.contoh.example.id","contoh.example.id"]})).await.unwrap();
+    assert_eq!(updated["staffEmailDomains"], json!(["contoh.example.id","guru.contoh.example.id"]));
+    assert_eq!(by_domain("guru.contoh.example.id").await.unwrap()["tenantId"], "TENANT-002");
     assert_eq!(updated["version"], 2);
     assert_eq!(updated["brand"], json!({"displayName":"Contoh","logoUrl":null,"primaryColor":"#112233","secondaryColor":null,
         "accentColor":null,"shortName":"Contoh","letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"}));
     assert_eq!(updated["hosts"], json!(["app.contoh.example.id"]));
     assert_eq!(updated["plan"], Value::Null);
     assert!(lookup("contoh.example.id").await.is_err(), "the dropped host is free again");
+    // Dropping a domain frees it for another tenant.
+    let Json(fewer) = create(admin(), json!({"expectedVersion":2,"name":"Yayasan Contoh Pendidikan","hosts":["app.contoh.example.id"],
+        "brand":brand.clone(),"staffEmailDomains":["contoh.example.id"]})).await.unwrap();
+    assert_eq!(fewer["staffEmailDomains"], json!(["contoh.example.id"]));
+    assert_eq!(code(by_domain("guru.contoh.example.id").await).0, 404);
 
     // Schools: create, update, and ids that belong elsewhere are refused.
     let school = |t: &str, id: &str, v: Value| {
@@ -149,7 +180,7 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(status("suspended").await.unwrap()["status"], "suspended");
     assert_eq!(status("archived").await.unwrap()["status"], "archived");
     assert_eq!(code(status("active").await), (409, "ILLEGAL_TRANSITION".into()));
-    assert_eq!(code(create(admin(), json!({"expectedVersion":6,"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
+    assert_eq!(code(create(admin(), json!({"expectedVersion":7,"name":"X","staffEmailDomains":["contoh.example.id"]})).await), (409, "TENANT_ARCHIVED".into()));
     assert_eq!(code(school("TENANT-002", "SCH-CONTOH", json!({"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
 
     // Console list: platform token only, pages by tenant id, every tenant with its own schools only.
@@ -173,14 +204,28 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(all["items"].as_array().unwrap().len(), 2);
     assert_eq!(all["nextCursor"], Value::Null);
 
+    // Two tenants created at once with the same domain: exactly one gets it.
+    let racer = |id: &'static str| {
+        put_tenant(State(s.clone()), admin(), Path(id.into()), tenant_body(json!({"expectedVersion":0,"name":id,"staffEmailDomains":["race.example.id"]})))
+    };
+    let (a, b) = tokio::join!(racer("TENANT-003"), racer("TENANT-004"));
+    let won: Vec<_> = [&a, &b].iter().filter(|r| r.is_ok()).map(|r| r.as_ref().unwrap().0["tenantId"].clone()).collect();
+    assert_eq!(won.len(), 1, "one create wins");
+    let lost = if a.is_ok() { b } else { a };
+    assert_eq!(code(lost), (409, "STAFF_EMAIL_DOMAIN_TAKEN".into()));
+    assert_eq!(by_domain("race.example.id").await.unwrap()["tenantId"], won[0]);
+    let mut owners = g.execute(query("MATCH (d:TenantStaffEmailDomain {domain:'race.example.id'})<-[:STAFF_EMAIL_DOMAIN]-(t) RETURN count(t) AS n")).await.unwrap();
+    assert_eq!(owners.next().await.unwrap().unwrap().get::<i64>("n").unwrap(), 1);
+
     // An operator edit of TENANT-001 survives the next start-up.
     let Json(edited) = put_tenant(State(s.clone()), admin(), Path("TENANT-001".into()), tenant_body(json!({
-        "expectedVersion":2,"name":"IIEC","hosts":["parent.twsi.school"],
+        "expectedVersion":3,"name":"IIEC","hosts":["parent.twsi.school"],"staffEmailDomains":["staff.iiec.school"],
         "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png"}}))).await.unwrap();
     init(&g).await.unwrap();
     let Json(after) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
     assert_eq!(after, edited);
     assert_eq!(after["hosts"], json!(["parent.twsi.school"]));
+    assert_eq!(after["staffEmailDomains"], json!(["staff.iiec.school"]), "0012 does not re-add iiec.school");
     assert_eq!((after["brand"]["shortName"].clone(), after["brand"]["emailColour"].clone()), (Value::Null, Value::Null), "a cleared field stays cleared");
     // A graph from before 0011 (no marker) with one field already set: only the empty ones are filled.
     g.run(query("MATCH (t:Tenant {tenant_id:'TENANT-001'}) REMOVE t.brand_text_filled_at, t.letterhead_lines SET t.short_name='IIEC Kustom'"))

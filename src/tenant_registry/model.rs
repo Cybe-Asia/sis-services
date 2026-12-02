@@ -121,6 +121,8 @@ pub struct TenantInput {
     pub brand: Brand,
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Google Workspace domains of the tenant's staff emails, 1–10; Auth finds the tenant of a staff sign-in by them.
+    pub staff_email_domains: Vec<String>,
 }
 
 impl TenantInput {
@@ -141,7 +143,9 @@ impl TenantInput {
             return None;
         }
         let hosts = self.hosts.iter().map(|h| host(h)).collect::<Option<Vec<_>>>()?;
-        if !unique(&hosts) {
+        // A domain is a DNS name like a host: `host` already refuses wildcards, IPs and a leading `@`.
+        let domains = self.staff_email_domains.iter().map(|d| host(d)).collect::<Option<Vec<_>>>()?;
+        if !unique(&hosts) || !(1..=10).contains(&domains.len()) || !unique(&domains) {
             return None;
         }
         Some(TenantInput {
@@ -151,6 +155,7 @@ impl TenantInput {
             entitlements: self.entitlements,
             brand: self.brand.validated()?,
             hosts,
+            staff_email_domains: domains,
         })
     }
 }
@@ -181,8 +186,8 @@ impl Brand {
     }
 }
 
-/// `PUT /admin/tenants/:id/profile`: what a tenant's own Owner may change. Status, plan, entitlements and
-/// hosts stay platform-only, so naming them is refused as an unknown field.
+/// `PUT /admin/tenants/:id/profile`: what a tenant's own Owner may change. Status, plan, entitlements, hosts
+/// and staff email domains (they decide who can sign in) stay platform-only, so naming them is refused as an unknown field.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileInput {
@@ -278,23 +283,40 @@ mod tests {
     fn tenant_input_refuses_bad_fields_and_normalises_hosts() {
         let ok = tenant(json!({"expectedVersion":0,"name":" IIEC ","plan":"standard","entitlements":["learning","shop"],
             "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png","primaryColor":"#0b6e4f"},
-            "hosts":["Parent.twsi.school"]}))
+            "hosts":["Parent.twsi.school"],"staffEmailDomains":[" IIEC.school "]}))
         .unwrap();
         assert_eq!(ok.name, "IIEC");
         assert_eq!(ok.hosts, vec!["parent.twsi.school"]);
+        assert_eq!(ok.staff_email_domains, vec!["iiec.school"]);
+        let ten: Vec<String> = (0..10).map(|i| format!("d{i}.example.id")).collect();
+        assert!(tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":ten})).is_some());
         for bad in [
-            json!({"expectedVersion":0,"name":""}),
-            json!({"expectedVersion":-1,"name":"X"}),
-            json!({"expectedVersion":0,"name":"X","unknown":1}),
-            json!({"expectedVersion":0,"name":"X","plan":"Gold Plan"}),
-            json!({"expectedVersion":0,"name":"X","entitlements":["a","a"]}),
-            json!({"expectedVersion":0,"name":"X","hosts":["a.com","A.com"]}),
-            json!({"expectedVersion":0,"name":"X","hosts":["not a host"]}),
-            json!({"expectedVersion":0,"name":"X","brand":{"primaryColor":"green"}}),
-            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"http://a.com/l.png"}}),
-            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"//evil.com/l.png"}}),
-            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
-            json!({"expectedVersion":0,"name":"X\u{0007}"}),
+            json!([]),
+            json!((0..11).map(|i| format!("d{i}.example.id")).collect::<Vec<_>>()),
+            json!(["a.example.id","A.example.id"]),
+            json!(["*.example.id"]),
+            json!(["@example.id"]),
+            json!(["10.0.0.1"]),
+            json!(["user@example.id"]),
+            json!(["localhost"]),
+            json!(["https://example.id"]),
+        ] {
+            assert!(tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":bad})).is_none(), "{bad}");
+        }
+        assert!(tenant(json!({"expectedVersion":0,"name":"X"})).is_none(), "staffEmailDomains is required");
+        for bad in [
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":""}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":-1,"name":"X"}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","unknown":1}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","plan":"Gold Plan"}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","entitlements":["a","a"]}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","hosts":["a.com","A.com"]}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","hosts":["not a host"]}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","brand":{"primaryColor":"green"}}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","brand":{"logoUrl":"http://a.com/l.png"}}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","brand":{"logoUrl":"//evil.com/l.png"}}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X\u{0007}"}),
         ] {
             assert!(tenant(bad.clone()).is_none(), "{bad}");
         }
@@ -311,6 +333,7 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","plan":"gold"}),
             json!({"expectedVersion":3,"name":"X","entitlements":["shop"]}),
             json!({"expectedVersion":3,"name":"X","hosts":["b.example.id"]}),
+            json!({"expectedVersion":3,"name":"X","staffEmailDomains":["b.example.id"]}),
             json!({"expectedVersion":0,"name":"X"}),
             json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
             json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),

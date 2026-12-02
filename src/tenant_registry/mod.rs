@@ -54,22 +54,30 @@ async fn get_tenant(State(state): State<AppState>, h: HeaderMap, Path(tenant): P
     found(&state, &tenant).await
 }
 
+/// Exactly one of `host` (request host) or `staffEmailDomain` (Auth staff sign-in).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostLookup {
-    host: String,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Lookup {
+    host: Option<String>,
+    staff_email_domain: Option<String>,
 }
 
-/// An unknown host is a 404: the caller refuses the request (ADR 0029 Decision 3).
-async fn get_by_host(
+/// An unknown host or domain is a 404: the caller refuses the request (ADR 0029 Decision 3).
+async fn get_by_lookup(
     State(state): State<AppState>,
     h: HeaderMap,
-    q: Result<Query<HostLookup>, QueryRejection>,
+    q: Result<Query<Lookup>, QueryRejection>,
 ) -> Result<Json<Value>, Failure> {
     reader(&state.config, &h)?;
     let Query(q) = q.map_err(|_| invalid())?;
-    let host = model::host(&q.host).ok_or_else(invalid)?;
-    repository::by_host(&state.graph, &host).await?.map(Json).ok_or_else(not_found)
+    let found = match (q.host, q.staff_email_domain) {
+        (Some(host), None) => repository::by_host(&state.graph, &model::host(&host).ok_or_else(invalid)?).await?,
+        (None, Some(domain)) => {
+            repository::by_staff_email_domain(&state.graph, &model::host(&domain).ok_or_else(invalid)?).await?
+        }
+        _ => return Err(invalid()),
+    };
+    found.map(Json).ok_or_else(not_found)
 }
 
 #[derive(Deserialize)]
@@ -168,7 +176,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
-        .route("/api/v1/sis-service/internal/tenants", get(get_by_host))
+        .route("/api/v1/sis-service/internal/tenants", get(get_by_lookup))
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
         .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile", get(get_profile).put(put_profile))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
