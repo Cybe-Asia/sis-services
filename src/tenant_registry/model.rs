@@ -89,6 +89,22 @@ pub struct Brand {
     pub secondary_color: Option<String>,
     #[serde(default)]
     pub accent_color: Option<String>,
+    /// Short name in email subjects and signatures (`IIEC`), 1–32 characters.
+    #[serde(default)]
+    pub short_name: Option<String>,
+    #[serde(default)]
+    pub letterhead: Letterhead,
+    /// Email ink and button colour; absent means consumers keep their own default.
+    #[serde(default, rename = "emailColour")]
+    pub email_colour: Option<String>,
+}
+
+/// Text lines of the printed letterhead (offer letter PDF), top to bottom: up to 5 lines of 1–120 characters.
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Letterhead {
+    #[serde(default)]
+    pub lines: Vec<String>,
 }
 
 /// `PUT /platform/tenants/:id`: `expectedVersion` 0 creates the tenant, otherwise it must match.
@@ -145,10 +161,23 @@ impl Brand {
             Some(d) => Some(text(&d, 200)?),
             None => None,
         };
-        let colours_ok = [&self.primary_color, &self.secondary_color, &self.accent_color]
+        let short_name = match self.short_name {
+            Some(s) => Some(text(&s, 32)?),
+            None => None,
+        };
+        if self.letterhead.lines.len() > 5 {
+            return None;
+        }
+        let lines = self.letterhead.lines.iter().map(|l| text(l, 120)).collect::<Option<Vec<_>>>()?;
+        let colours_ok = [&self.primary_color, &self.secondary_color, &self.accent_color, &self.email_colour]
             .iter()
             .all(|c| c.as_deref().is_none_or(colour));
-        (colours_ok && self.logo_url.as_deref().is_none_or(logo)).then_some(Brand { display_name, ..self })
+        (colours_ok && self.logo_url.as_deref().is_none_or(logo)).then_some(Brand {
+            display_name,
+            short_name,
+            letterhead: Letterhead { lines },
+            ..self
+        })
     }
 }
 
@@ -275,6 +304,8 @@ mod tests {
     fn profile_input_takes_name_and_brand_only() {
         let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
         assert!(profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"primaryColor":"#112233"}})).is_some());
+        let full = profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"shortName":"YB","letterhead":{"lines":["YAYASAN B"]},"emailColour":"#0a0b0c"}})).unwrap();
+        assert_eq!((full.brand.short_name.as_deref(), full.brand.letterhead.lines.len()), (Some("YB"), 1));
         for bad in [
             json!({"expectedVersion":3,"name":"X","status":"active"}),
             json!({"expectedVersion":3,"name":"X","plan":"gold"}),
@@ -282,8 +313,34 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","hosts":["b.example.id"]}),
             json!({"expectedVersion":0,"name":"X"}),
             json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
+            json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),
         ] {
             assert!(profile(bad.clone()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn brand_short_name_letterhead_and_email_colour_are_bounded() {
+        let brand = |v: serde_json::Value| serde_json::from_value::<Brand>(v).ok().and_then(Brand::validated);
+        let ok = brand(json!({"shortName":" IIEC ","letterhead":{"lines":["IIEC SCHOOL"," Admissions Office "]},"emailColour":"#16273b"})).unwrap();
+        assert_eq!(ok.short_name.as_deref(), Some("IIEC"));
+        assert_eq!(ok.letterhead.lines, vec!["IIEC SCHOOL", "Admissions Office"]);
+        assert_eq!(ok.email_colour.as_deref(), Some("#16273b"));
+        assert_eq!(brand(json!({})).unwrap(), Brand::default(), "all three are optional");
+        assert!(brand(json!({"shortName":"A".repeat(32),"letterhead":{"lines":["L".repeat(120),"2","3","4","5"]}})).is_some());
+        for bad in [
+            json!({"shortName":""}),
+            json!({"shortName":"A".repeat(33)}),
+            json!({"letterhead":{"lines":["1","2","3","4","5","6"]}}),
+            json!({"letterhead":{"lines":["L".repeat(121)]}}),
+            json!({"letterhead":{"lines":[" "]}}),
+            json!({"letterhead":{"lines":["a\nb"]}}),
+            json!({"letterhead":{"lines":[],"align":"left"}}),
+            json!({"emailColour":"#16273"}),
+            json!({"emailColour":"navy"}),
+            json!({"emailColor":"#16273b"}),
+        ] {
+            assert!(brand(bad.clone()).is_none(), "{bad}");
         }
     }
 

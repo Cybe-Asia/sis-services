@@ -72,8 +72,11 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     let Json(iiec) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
     assert_eq!(iiec["name"], "IIEC");
     assert_eq!(iiec["status"], "active");
-    assert_eq!(iiec["version"], 1);
+    assert_eq!(iiec["version"], 2, "0010 registers it, 0011 fills the letterhead fields");
     assert_eq!(iiec["brand"]["logoUrl"], "/brand/iiec-logo.png");
+    assert_eq!(iiec["brand"]["shortName"], "IIEC");
+    assert_eq!(iiec["brand"]["letterhead"], json!({"lines":["IIEC SCHOOL","Admissions Office"]}));
+    assert_eq!(iiec["brand"]["emailColour"], "#16273b");
     assert_eq!(iiec["hosts"].as_array().unwrap().len(), 9);
     assert_eq!(
         iiec["schools"],
@@ -110,9 +113,16 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     let steal = json!({"expectedVersion":1,"name":"Yayasan Contoh","hosts":["contoh.example.id","portal.twsi.school","fresh.example.id"]});
     assert_eq!(code(create(admin(), steal).await), (409, "HOST_TAKEN".into()));
     assert!(lookup("fresh.example.id").await.is_err());
+    assert_eq!(created["brand"]["letterhead"], json!({"lines":[]}));
+    assert_eq!(created["brand"]["shortName"], Value::Null);
+    let brand = json!({"displayName":"Contoh","primaryColor":"#112233","shortName":"Contoh",
+        "letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"});
+    assert_eq!(code(create(admin(), json!({"expectedVersion":1,"name":"X","brand":{"shortName":"A".repeat(33)}})).await).0, 400);
     let Json(updated) = create(admin(), json!({"expectedVersion":1,"name":"Yayasan Contoh Pendidikan","hosts":["app.contoh.example.id"],
-        "brand":{"displayName":"Contoh","primaryColor":"#112233"}})).await.unwrap();
+        "brand":brand.clone()})).await.unwrap();
     assert_eq!(updated["version"], 2);
+    assert_eq!(updated["brand"], json!({"displayName":"Contoh","logoUrl":null,"primaryColor":"#112233","secondaryColor":null,
+        "accentColor":null,"shortName":"Contoh","letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"}));
     assert_eq!(updated["hosts"], json!(["app.contoh.example.id"]));
     assert_eq!(updated["plan"], Value::Null);
     assert!(lookup("contoh.example.id").await.is_err(), "the dropped host is free again");
@@ -165,11 +175,22 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
 
     // An operator edit of TENANT-001 survives the next start-up.
     let Json(edited) = put_tenant(State(s.clone()), admin(), Path("TENANT-001".into()), tenant_body(json!({
-        "expectedVersion":1,"name":"IIEC","hosts":["parent.twsi.school"],
+        "expectedVersion":2,"name":"IIEC","hosts":["parent.twsi.school"],
         "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png"}}))).await.unwrap();
     init(&g).await.unwrap();
     let Json(after) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
     assert_eq!(after, edited);
     assert_eq!(after["hosts"], json!(["parent.twsi.school"]));
+    assert_eq!((after["brand"]["shortName"].clone(), after["brand"]["emailColour"].clone()), (Value::Null, Value::Null), "a cleared field stays cleared");
+    // A graph from before 0011 (no marker) with one field already set: only the empty ones are filled.
+    g.run(query("MATCH (t:Tenant {tenant_id:'TENANT-001'}) REMOVE t.brand_text_filled_at, t.letterhead_lines SET t.short_name='IIEC Kustom'"))
+        .await
+        .unwrap();
+    init(&g).await.unwrap();
+    let Json(filled) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
+    assert_eq!(filled["brand"]["shortName"], "IIEC Kustom");
+    assert_eq!(filled["brand"]["letterhead"]["lines"], json!(["IIEC SCHOOL","Admissions Office"]));
+    assert_eq!(filled["brand"]["emailColour"], "#16273b");
+    assert_eq!(filled["version"], edited["version"].as_i64().unwrap() + 1);
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }

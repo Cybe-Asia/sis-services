@@ -149,7 +149,8 @@ async fn checks(g: &Graph, t: &Two) {
     let profile = |version: i64| ProfileInput {
         expected_version: version,
         name: "Yayasan B Baru".into(),
-        brand: Default::default(),
+        brand: serde_json::from_value(serde_json::json!({"shortName":"YB","letterhead":{"lines":["YAYASAN B"]},"emailColour":"#0a0b0c"}))
+            .unwrap(),
     };
     assert!(registry::owner_profile(g, &legacy, &t.tenant_b).await.unwrap().is_none());
     assert!(registry::owner_profile(g, &admin_b, &t.tenant_b).await.unwrap().is_none(), "school-scoped staff");
@@ -163,6 +164,9 @@ async fn checks(g: &Graph, t: &Two) {
     registry::save_profile(g, &owner_b, &t.tenant_b, profile(1)).await.unwrap();
     let saved = registry::owner_profile(g, &owner_b, &t.tenant_b).await.unwrap().unwrap();
     assert_eq!((saved["name"].as_str(), saved["version"].as_i64(), saved["status"].as_str()), (Some("Yayasan B Baru"), Some(2), Some("active")));
+    assert_eq!(saved["brand"]["shortName"], "YB");
+    assert_eq!(saved["brand"]["letterhead"]["lines"], serde_json::json!(["YAYASAN B"]));
+    assert_eq!(saved["brand"]["emailColour"], "#0a0b0c");
     g.run(query("MATCH(t:Tenant {tenant_id:$tb}) SET t.status='suspended'").param("tb", t.tenant_b.as_str())).await.unwrap();
     assert_eq!(code(registry::save_profile(g, &owner_b, &t.tenant_b, profile(2)).await), 409, "suspended is read-only");
 }

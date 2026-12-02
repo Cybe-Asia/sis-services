@@ -1,13 +1,13 @@
 # Tenant registry
 
 ADR 0029 Decision 2 (ticket T1): SIS owns the list of tenants (foundations) and the schools under them. The platform
-API changes it; every other service only reads it. Code: `src/tenant_registry/`, migration
-`migrations/0010_tenant_registry.cypher` (runs at every start-up).
+API changes it; every other service only reads it. Code: `src/tenant_registry/`, migrations
+`migrations/0010_tenant_registry.cypher` and `0011_tenant_brand_letterhead.cypher` (run at every start-up).
 
 ## Graph
 
 - `(:Tenant {tenant_id, name, status, plan, entitlements, display_name, logo_url, primary_color, secondary_color,
-  accent_color, version, created_at, updated_at, status_changed_at})`, `tenant_id` unique.
+  accent_color, short_name, letterhead_lines, email_colour, version, created_at, updated_at, status_changed_at})`, `tenant_id` unique.
 - `(:Tenant)-[:SERVES_HOST]->(:TenantHost {host})`, `host` unique, so one host belongs to at most one tenant.
 - `(:School {tenant_id, school_id, school_name, school_code, grade_from, grade_to, status})-[:BELONGS_TO_TENANT]->(:Tenant)`.
   Existing School nodes keep their ids and properties; the registry only adds the link and fills empty fields.
@@ -22,13 +22,19 @@ The migration registers `TENANT-001` once, as status `active`:
 | name / display name | `IIEC` / `International Islamic Education Council` | admission-services `src/utils/branded_email.rs` |
 | logo | `/brand/iiec-logo.png` (path served by each web app) | web apps `public/brand/` |
 | colours | `#0b6e4f`, `#2b4162`, `#e1c15a` | parent portal default theme (`globals.css`) |
+| short name | `IIEC` | admission-services offer email subject `IIEC \| Surat Penawaran…` and signature `Tim Admissions IIEC` (`offer_letter.rs`) |
+| letterhead lines | `IIEC SCHOOL`, `Admissions Office` | admission-services offer letter PDF header (`offer_letter_pdf.rs`) |
+| email colour | `#16273b` | admission-services `branded_email.rs` (ink and button colour) |
 | hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
 | plan, entitlements | empty | not defined before phase 1 |
 
 Every `School {tenant_id:'TENANT-001'}` is linked to it at each start-up. `SCH-IISS` (IISS, grades 7–9) and
 `SCH-IIHS` (IIHS, grades 10–12) get their code, name and grades where those are empty (payment-services seed names,
 `LEARNING_SCHOOLS`). Once registered, the tenant row and its hosts are never rewritten by the migration, so edits
-through the API survive restarts.
+through the API survive restarts. `0011` fills short name, letterhead and email colour of TENANT-001 where they are
+empty, once (`brand_text_filled_at`), and raises `version` by one; a field later cleared through the API stays clear.
+The lead verification, magic-link, rejection and staff-invite emails sign `TWSI` (the `twsi.school` platform domain),
+not the school brand, so `TWSI` is not the short name.
 
 ## Authentication
 
@@ -67,14 +73,19 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
   "plan": "standard",                        // optional, lower-case key
   "entitlements": ["learning", "shop"],      // up to 64 unique lower-case keys
   "brand": {"displayName": "…", "logoUrl": "https://… or /path", "primaryColor": "#112233",
-            "secondaryColor": "#…", "accentColor": "#…"},   // every field optional
+            "secondaryColor": "#…", "accentColor": "#…",
+            "shortName": "YC",                       // 1–32 characters, email subjects and signatures
+            "letterhead": {"lines": ["YAYASAN CONTOH", "Admissions Office"]},  // ≤ 5 lines, each 1–120 characters
+            "emailColour": "#16273b"},               // email ink and button colour
+                                                     // every brand field optional; absent emailColour = consumer default
   "hosts": ["contoh.example.id"]             // up to 32 host names, lower-cased, no scheme or port
 }
 ```
 
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
 tenant serves), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts left out of the
-list are released.
+list are released. The PUT replaces every field, brand included: a brand field left out is cleared, so send back
+what the read returned.
 
 ### `POST /api/v1/sis-service/platform/tenants/{tenantId}/status`
 
@@ -112,7 +123,9 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 {
   "tenantId": "TENANT-001", "name": "IIEC", "status": "active", "plan": null, "entitlements": [],
   "brand": {"displayName": "International Islamic Education Council", "logoUrl": "/brand/iiec-logo.png",
-            "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a"},
+            "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a",
+            "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
+            "emailColour": "#16273b"},
   "hosts": ["elearning.twsi.school", "…"], "version": 1,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]

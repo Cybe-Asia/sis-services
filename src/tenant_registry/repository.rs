@@ -1,6 +1,6 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
 //! tenant (and its schools) run one at a time; host and tenant-id uniqueness are also graph constraints.
-use super::model::{ProfileInput, SchoolInput, Status, TenantInput};
+use super::model::{Brand, ProfileInput, SchoolInput, Status, TenantInput};
 use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use axum::http::StatusCode;
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
     for statement in include_str!("../../migrations/0010_tenant_registry.cypher")
         .split(';')
+        .chain(include_str!("../../migrations/0011_tenant_brand_letterhead.cypher").split(';'))
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -42,6 +43,7 @@ OPTIONAL MATCH (s:School {tenant_id:t.tenant_id})-[:BELONGS_TO_TENANT]->(t) WITH
 RETURN t.tenant_id AS tenant_id, t.name AS name, t.status AS status, t.plan AS plan, \
 coalesce(t.entitlements, []) AS entitlements, t.display_name AS display_name, t.logo_url AS logo_url, \
 t.primary_color AS primary_color, t.secondary_color AS secondary_color, t.accent_color AS accent_color, \
+t.short_name AS short_name, coalesce(t.letterhead_lines, []) AS letterhead_lines, t.email_colour AS email_colour, \
 t.version AS version, hosts, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
@@ -61,6 +63,9 @@ fn view(row: &Row) -> Result<Value, Failure> {
             "primaryColor": text("primary_color")?,
             "secondaryColor": text("secondary_color")?,
             "accentColor": text("accent_color")?,
+            "shortName": text("short_name")?,
+            "letterhead": {"lines": row.get::<Vec<String>>("letterhead_lines").map_err(unavailable)?},
+            "emailColour": text("email_colour")?,
         },
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
         "version": row.get::<i64>("version").map_err(unavailable)?,
@@ -103,6 +108,22 @@ pub async fn page(graph: &Graph, after: Option<&str>, limit: i64) -> Result<(Vec
 pub async fn by_host(graph: &Graph, host: &str) -> Result<Option<Value>, Failure> {
     let q = format!("MATCH (:TenantHost {{host:$host}})<-[:SERVES_HOST]-(t:Tenant) {VIEW}");
     one(graph, query(&q).param("host", host)).await
+}
+
+/// The brand fields both writes replace; pair with `brand_params`.
+const BRAND_SET: &str = "t.display_name=$display_name, t.logo_url=$logo_url, t.primary_color=$primary, \
+    t.secondary_color=$secondary, t.accent_color=$accent, t.short_name=$short_name, \
+    t.letterhead_lines=$letterhead_lines, t.email_colour=$email_colour";
+
+fn brand_params(q: Query, b: &Brand) -> Query {
+    q.param("display_name", b.display_name.clone())
+        .param("logo_url", b.logo_url.clone())
+        .param("primary", b.primary_color.clone())
+        .param("secondary", b.secondary_color.clone())
+        .param("accent", b.accent_color.clone())
+        .param("short_name", b.short_name.clone())
+        .param("letterhead_lines", b.letterhead.lines.clone())
+        .param("email_colour", b.email_colour.clone())
 }
 
 async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {
@@ -167,22 +188,16 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Res
                 let host: String = row.get("host").map_err(unavailable)?;
                 return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
             }
-            let b = &input.brand;
-            let write = query("MATCH (t:Tenant {tenant_id:$tenant}) \
-                SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, t.display_name=$display_name, \
-                t.logo_url=$logo_url, t.primary_color=$primary, t.secondary_color=$secondary, t.accent_color=$accent, \
+            let write = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) \
+                SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, {BRAND_SET}, \
                 t.version=t.version+1, t.updated_at=datetime() \
                 WITH t OPTIONAL MATCH (t)-[r:SERVES_HOST]->(old:TenantHost) WHERE NOT old.host IN $hosts DELETE r, old \
-                WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {host:host}) MERGE (t)-[:SERVES_HOST]->(h)")
+                WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {{host:host}}) MERGE (t)-[:SERVES_HOST]->(h)"));
+            let write = brand_params(write, &input.brand)
                 .param("tenant", tenant.as_str())
                 .param("name", input.name.clone())
                 .param("plan", input.plan.clone())
                 .param("entitlements", input.entitlements.clone())
-                .param("display_name", b.display_name.clone())
-                .param("logo_url", b.logo_url.clone())
-                .param("primary", b.primary_color.clone())
-                .param("secondary", b.secondary_color.clone())
-                .param("accent", b.accent_color.clone())
                 .param("hosts", input.hosts.clone());
             tx.run(write).await.map_err(unavailable)
         })
@@ -294,17 +309,11 @@ pub async fn save_profile(graph: &Graph, actor: &AdminActor, tenant: &str, input
             if version != input.expected_version {
                 return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
             }
-            let b = &input.brand;
-            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.name=$name, t.display_name=$display_name, \
-                t.logo_url=$logo_url, t.primary_color=$primary, t.secondary_color=$secondary, t.accent_color=$accent, \
-                t.version=t.version+1, t.updated_at=datetime(), t.updated_by_staff_member_id=$actor")
+            let q = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) SET t.name=$name, {BRAND_SET}, \
+                t.version=t.version+1, t.updated_at=datetime(), t.updated_by_staff_member_id=$actor"));
+            let q = brand_params(q, &input.brand)
                 .param("tenant", tenant.as_str())
                 .param("name", input.name.clone())
-                .param("display_name", b.display_name.clone())
-                .param("logo_url", b.logo_url.clone())
-                .param("primary", b.primary_color.clone())
-                .param("secondary", b.secondary_color.clone())
-                .param("accent", b.accent_color.clone())
                 .param("actor", actor.staff.as_str());
             tx.run(q).await.map_err(unavailable)
         })
