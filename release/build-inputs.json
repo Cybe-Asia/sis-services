@@ -90,7 +90,7 @@
     "src/learning_access/database_tests.rs": "376fe12bd8cbecc0c89d864f13b425cbab4bb46357171f5bb4bc23883358d33f",
     "src/learning_access/owner.rs": "4f5a73af14f5653a42b860ca2cd055007f0ccdbe62a66d5a41990c3e2f7315f0",
     "src/learning_access/owner/school_classes.rs": "67ad40eacbeba96f9387c2583a8adb4a3e2967f853e77f8ae93108e95e5957e6",
-    "src/learning_access/owner/student_check_in.rs": "41897c375faa32114cb24bae2f7ae64698521349f4fb4f673438bb83a7793ccc",
+    "src/learning_access/owner/student_check_in.rs": "c7887c7442f84b8ebb4aefe5e91a565f5d9fb8b93c7912b2deceb44bd84efc63",
     "src/learning_access/owner/student_history.rs": "4174e5fd47c9f5ab2e6cf4fcd6077e9e56e523e88fbd67d3c75131f82abe327c",
     "src/learning_access/owner/student_profile.rs": "25b0e70696f8b904eb9e20863ef3832e66a32918cc586ec7a3e38d9827cefcfa",
     "src/learning_access/owner/student_school.rs": "245b301d96c7146ac17db48b47a24cc4fe26bb9dcfe131b155e3c0b4bc1b125a",
