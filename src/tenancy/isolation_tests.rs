@@ -1,0 +1,168 @@
+//! ADR 0029 Decision 11 (T8): a caller of tenant A gets 403 or 404 on every tenant-B id it can name, in reads
+//! and writes; an unscoped Owner of A reaches only A's schools; TENANT-001 (members without tenantIds) is unchanged.
+//! Tagged nodes on a disposable graph; other tests' data is left alone.
+use super::LEGACY_TENANT_ID;
+use crate::handlers::auth_helper::AdminActor;
+use crate::repositories::lead_repository::RepositoryError;
+use crate::repositories::sis_repository as sis;
+use crate::tenant_registry::{model::ProfileInput, repository as registry};
+use neo4rs::{query, Graph};
+
+struct Two {
+    tag: String,
+    a: String,
+    b: String,
+    tenant_b: String,
+    sec_a: String,
+    sec_b: String,
+}
+
+fn actor(t: &Two, who: &str) -> AdminActor {
+    AdminActor {
+        subject: format!("{}-{who}-user", t.tag),
+        staff: format!("{}-{who}", t.tag),
+        expires: chrono::Utc::now().timestamp() + 600,
+    }
+}
+fn denied<T>(r: Result<T, RepositoryError>, what: &str) {
+    match r {
+        Err(RepositoryError::NotFound) => {}
+        Err(RepositoryError::DbError(code)) if code == "FORBIDDEN" => {}
+        Err(other) => panic!("{what}: expected 403/404, got {other}"),
+        Ok(_) => panic!("{what}: expected 403/404, got a result"),
+    }
+}
+fn input(t: &Two, school: &str, tenant: Option<&str>) -> sis::CreateSectionInput {
+    sis::CreateSectionInput {
+        school_id: school.into(),
+        tenant_id: tenant.map(Into::into),
+        name: format!("{} class", t.tag),
+        year_group: "Grade 7".into(),
+        academic_year: "2026/2027".into(),
+    }
+}
+async fn owner_fragment(g: &Graph, staff: &str, school: &str, tenant: &str) -> bool {
+    let q = query(&format!(
+        "MATCH(p:StaffMember {{id:$id}}) WHERE {} RETURN p.id AS id",
+        crate::school_portal::staff_capability::owner("p", "$school", "$tenant")
+    ))
+    .param("id", staff)
+    .param("school", school)
+    .param("tenant", tenant);
+    g.execute(q).await.unwrap().next().await.unwrap().is_some()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn tenant_a_callers_never_reach_tenant_b() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert!(uri.starts_with("127.0.0.1:"), "a disposable local graph only");
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    let tag = format!("iso{}", uuid::Uuid::new_v4().simple());
+    let t = Two {
+        a: format!("{tag}-SA"),
+        b: format!("{tag}-SB"),
+        tenant_b: format!("TB-{}", &tag[3..15]).to_uppercase(),
+        sec_a: format!("{tag}-sec-a"),
+        sec_b: format!("{tag}-sec-b"),
+        tag,
+    };
+    // Tenant A is TENANT-001 as it is today: its Owner has no tenantIds and no schoolIds.
+    for (who, roles, schools, tenants) in [
+        ("legacy-owner", vec!["owner"], vec![], vec![]),
+        ("owner-b", vec!["owner"], vec![], vec![t.tenant_b.clone()]),
+        ("admin-b", vec!["school_admin"], vec![t.b.clone()], vec![t.tenant_b.clone()]),
+        ("admin-a", vec!["school_admin"], vec![t.a.clone()], vec![LEGACY_TENANT_ID.to_string()]),
+    ] {
+        let a = actor(&t, who);
+        g.run(query("CREATE(:User {id:$subject,staffMemberId:$staff,iso:$tag})-[:STAFF_MEMBER]->(:StaffMember {id:$staff,membershipStatus:'ACTIVE',roles:$roles,schoolIds:$schools,tenantIds:$tenants,teamIds:[],iso:$tag})")
+            .param("subject", a.subject).param("staff", a.staff).param("roles", roles).param("schools", schools).param("tenants", tenants).param("tag", t.tag.as_str()))
+            .await
+            .unwrap();
+    }
+    g.run(query("CREATE(:School {school_id:$a,tenant_id:$t1,iso:$tag}) CREATE(:School {school_id:$b,tenant_id:$tb,iso:$tag}) \
+        CREATE(:Section {section_id:$sa,school_id:$a,tenant_id:$t1,name:'A',year_group:'Grade 7',academic_year:'2026/2027',status:'active',iso:$tag}) \
+        CREATE(:Section {section_id:$sb,school_id:$b,tenant_id:$tb,name:'B',year_group:'Grade 7',academic_year:'2026/2027',status:'active',iso:$tag}) \
+        CREATE(:Tenant {tenant_id:$tb,name:'Yayasan B',status:'active',version:1,iso:$tag})")
+        .param("a", t.a.as_str()).param("b", t.b.as_str()).param("t1", LEGACY_TENANT_ID).param("tb", t.tenant_b.as_str())
+        .param("sa", t.sec_a.as_str()).param("sb", t.sec_b.as_str()).param("tag", t.tag.as_str()))
+        .await
+        .unwrap();
+    // The registry entry of TENANT-001 may already exist on this graph; only one made here is removed.
+    g.run(query("MERGE(t:Tenant {tenant_id:$t1}) ON CREATE SET t.name='IIEC',t.status='active',t.version=1,t.iso=$tag")
+        .param("t1", LEGACY_TENANT_ID).param("tag", t.tag.as_str()))
+        .await
+        .unwrap();
+
+    checks(&g, &t).await;
+    g.run(query("MATCH(n {iso:$tag}) DETACH DELETE n").param("tag", t.tag.as_str())).await.unwrap();
+    g.run(query("MATCH(n:Section) WHERE n.name=$name DETACH DELETE n").param("name", format!("{} class", t.tag))).await.unwrap();
+}
+
+async fn checks(g: &Graph, t: &Two) {
+    let (legacy, owner_b, admin_b, admin_a) =
+        (actor(t, "legacy-owner"), actor(t, "owner-b"), actor(t, "admin-b"), actor(t, "admin-a"));
+
+    // Writes by id or school of the other tenant: refused, and the tenant is never taken from the caller's word.
+    denied(sis::create_section(g, &owner_b, &input(t, &t.a, None)).await, "owner B creates in A");
+    denied(sis::create_section(g, &owner_b, &input(t, &t.a, Some(&t.tenant_b))).await, "owner B names its tenant for A's school");
+    denied(sis::create_section(g, &admin_b, &input(t, &t.a, None)).await, "admin B creates in A");
+    denied(sis::create_section(g, &legacy, &input(t, &t.b, None)).await, "TENANT-001 Owner creates in B");
+    denied(sis::create_section(g, &admin_a, &input(t, &t.b, Some(LEGACY_TENANT_ID))).await, "admin A names A for B's school");
+    denied(sis::set_section_status(g, &owner_b, &t.sec_a, "archived").await, "owner B archives A's class");
+    denied(sis::set_section_status(g, &legacy, &t.sec_b, "archived").await, "TENANT-001 Owner archives B's class");
+    // Reads by id.
+    denied(sis::find_section_by_id(g, &owner_b, &t.sec_a).await, "owner B reads A's class");
+    denied(sis::find_section_by_id(g, &legacy, &t.sec_b).await, "TENANT-001 Owner reads B's class");
+    denied(sis::list_section_members(g, &admin_b, &t.sec_a).await, "admin B lists A's class");
+
+    // Each unscoped Owner reaches its own tenant: the class is created there, and lists show only its own.
+    let made_b = sis::create_section(g, &owner_b, &input(t, &t.b, None)).await.unwrap();
+    assert_eq!((made_b.tenantId.as_str(), made_b.schoolId.as_str()), (t.tenant_b.as_str(), t.b.as_str()));
+    let made_a = sis::create_section(g, &legacy, &input(t, &t.a, None)).await.unwrap();
+    assert_eq!(made_a.tenantId, LEGACY_TENANT_ID, "TENANT-001 unchanged");
+    let mine = |rows: Vec<crate::models::section_model::Section>| {
+        let mut ids: Vec<String> = rows.into_iter().filter(|s| s.schoolId == t.a || s.schoolId == t.b).map(|s| s.tenantId).collect();
+        ids.dedup();
+        ids
+    };
+    let all = sis::ListSectionFilters::default();
+    assert_eq!(mine(sis::list_sections(g, &owner_b, &all).await.unwrap()), vec![t.tenant_b.clone()]);
+    assert_eq!(mine(sis::list_sections(g, &legacy, &all).await.unwrap()), vec![LEGACY_TENANT_ID.to_string()]);
+    assert!(sis::find_section_by_id(g, &legacy, &t.sec_a).await.is_ok());
+    assert!(sis::find_section_by_id(g, &owner_b, &t.sec_b).await.is_ok());
+
+    // The shared Owner fragment most school-portal routes use.
+    for (who, school, tenant, expected) in [
+        ("legacy-owner", &t.a, LEGACY_TENANT_ID, true),
+        ("legacy-owner", &t.b, t.tenant_b.as_str(), false),
+        ("owner-b", &t.b, t.tenant_b.as_str(), true),
+        ("owner-b", &t.a, LEGACY_TENANT_ID, false),
+        // A pair that mixes the two tenants matches no School node.
+        ("owner-b", &t.a, t.tenant_b.as_str(), false),
+    ] {
+        let staff = format!("{}-{who}", t.tag);
+        assert_eq!(owner_fragment(g, &staff, school, tenant).await, expected, "{who} {school} {tenant}");
+    }
+
+    // Tenant profile: only the tenant's own tenant-wide Owner, and never status, plan or entitlements.
+    let profile = |version: i64| ProfileInput {
+        expected_version: version,
+        name: "Yayasan B Baru".into(),
+        brand: Default::default(),
+    };
+    assert!(registry::owner_profile(g, &legacy, &t.tenant_b).await.unwrap().is_none());
+    assert!(registry::owner_profile(g, &admin_b, &t.tenant_b).await.unwrap().is_none(), "school-scoped staff");
+    assert!(registry::owner_profile(g, &owner_b, LEGACY_TENANT_ID).await.unwrap().is_none());
+    assert!(registry::owner_profile(g, &legacy, LEGACY_TENANT_ID).await.unwrap().is_some());
+    let code = |r: Result<(), crate::academic_staffing::repository::Failure>| r.unwrap_err().0.as_u16();
+    assert_eq!(code(registry::save_profile(g, &owner_b, LEGACY_TENANT_ID, profile(1)).await), 404);
+    assert_eq!(code(registry::save_profile(g, &legacy, &t.tenant_b, profile(1)).await), 404);
+    assert_eq!(code(registry::save_profile(g, &admin_b, &t.tenant_b, profile(1)).await), 404);
+    assert_eq!(code(registry::save_profile(g, &owner_b, &t.tenant_b, profile(7)).await), 409);
+    registry::save_profile(g, &owner_b, &t.tenant_b, profile(1)).await.unwrap();
+    let saved = registry::owner_profile(g, &owner_b, &t.tenant_b).await.unwrap().unwrap();
+    assert_eq!((saved["name"].as_str(), saved["version"].as_i64(), saved["status"].as_str()), (Some("Yayasan B Baru"), Some(2), Some("active")));
+    g.run(query("MATCH(t:Tenant {tenant_id:$tb}) SET t.status='suspended'").param("tb", t.tenant_b.as_str())).await.unwrap();
+    assert_eq!(code(registry::save_profile(g, &owner_b, &t.tenant_b, profile(2)).await), 409, "suspended is read-only");
+}

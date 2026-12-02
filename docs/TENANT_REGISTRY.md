@@ -34,8 +34,10 @@ through the API survive restarts.
 
 Service tokens in `X-Internal-Token` (at least 32 bytes, compared in constant time; an unset token answers 503):
 
-- `TENANT_REGISTRY_ADMIN_TOKEN`: platform writes, and reads. Temporary: T3 replaces it with a Staff SSO session that
-  holds the platform operator role.
+- `TENANT_REGISTRY_ADMIN_TOKEN`: platform writes, and reads. Still a service token after T3: Auth has the platform
+  operator role (`PlatformOperator`) but no Staff SSO audience for the Platform Console yet, and an Admin staff
+  credential must never reach platform routes (ADR 0005, ADR 0029 Decision 5). T4 registers the Console audience; SIS
+  then accepts that credential with a live `PlatformOperator {status:'ACTIVE'}` check instead of this token.
 - `TENANT_REGISTRY_READ_TOKEN`: reads only, for other services (T2 onward).
 
 A wrong or missing token answers `401`. The routes are for in-cluster callers only; do not expose them on a public
@@ -79,6 +81,19 @@ Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "cod
 `409`: `SCHOOL_ID_TAKEN` (the id belongs to another tenant), `DUPLICATE_SCHOOL` (two School nodes already share it),
 `TENANT_ARCHIVED`.
 
+## Tenant-side profile (the tenant's own Owner)
+
+ADR 0029 Decision 6, ticket T2; the Admin screen is T6. Auth: the Admin staff credential (`Authorization: Bearer`, the
+same `staff-api` token the academic Admin routes take). Only a tenant-wide Owner of that tenant passes: an active Owner
+without teams and without schools whose own tenant it is (`tenantIds`, or `TENANT-001` for members saved before ADR
+0029). School-scoped Owners, other staff and other tenants get `404 TENANT_NOT_FOUND`, the same answer as an unknown id.
+
+- `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
+- `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…}}`
+  (brand as in the platform API). `status`, `plan`, `entitlements` and `hosts` are platform-only: naming them answers
+  `400 INVALID_INPUT`. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
+  archived. Records `updated_by_staff_member_id` on the tenant.
+
 ## Read API (other services)
 
 - `GET /api/v1/sis-service/internal/tenants/{tenantId}`
@@ -100,9 +115,22 @@ Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "cod
 Callers check `status` themselves (only `trial` and `active` serve requests) and cache an entry for at most 60 s
 (ADR 0029 Decision 10). SIS does not cache it.
 
+## Tenant from the request (T2)
+
+- SIS reads no `TENANT_ID`. A class created without `tenantId` belongs to its school's tenant; a `tenantId` that is
+  not the school's is refused (`403`).
+- An unscoped grant (no `schoolIds`) covers the member's own tenant only, never every tenant (`src/tenancy.rs`, the
+  same rule as Auth T3). Auth membership and introspection list every Owner's tenant and schools, so SIS no longer
+  reads empty lists as "every school": a session with no school is refused.
+- Support access (Auth T3) shows only in Auth membership and introspection. SIS routes that read the caller's
+  `StaffMember` node directly do not see it, so an operator on support access is refused there (fails closed).
+
 ## Tests
 
-- Unit: `cargo test --bin sis-service tenant_registry`.
+- Unit: `cargo test --bin sis-service tenant_registry` and `cargo test --bin sis-service tenancy` (includes a guard that
+  no query reads a member without schools and tenants as global).
+- Two-tenant isolation (ADR 0029 Decision 11, release guard): `SCHOOL_PORTAL_TEST_BOLT=127.0.0.1:3223 cargo test --bin
+  sis-service tenancy -- --ignored` (tagged nodes, leaves other data alone).
 - Graph: `SCHOOL_PORTAL_TEST_BOLT=127.0.0.1:3223 cargo test --bin sis-service tenant_registry -- --ignored` on a
   disposable Neo4j (`docker run --rm -d -p 127.0.0.1:3223:7687 -e NEO4J_AUTH=neo4j/parent-otp-fixture-password
   neo4j:5.26-community`). It wipes that graph.

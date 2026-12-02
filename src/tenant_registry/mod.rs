@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 pub mod model;
 pub mod repository;
 
-use model::{registry_id, SchoolInput, StatusInput, TenantInput};
+use model::{registry_id, ProfileInput, SchoolInput, StatusInput, TenantInput};
 pub use repository::init;
 
 fn invalid() -> Failure {
@@ -26,8 +26,10 @@ fn not_found() -> Failure {
     refuse(StatusCode::NOT_FOUND, "TENANT_NOT_FOUND", json!({}))
 }
 
-// shortcut: platform writes take the shared TENANT_REGISTRY_ADMIN_TOKEN service token because the platform
-// operator role does not exist yet; T3 (ADR 0029 Decision 4) replaces it with a Staff SSO platform-role session.
+// shortcut: platform writes take the shared TENANT_REGISTRY_ADMIN_TOKEN service token. T3 added the platform
+// operator role (Auth `PlatformOperator`) but no Staff SSO audience for the Platform Console, and an Admin staff
+// credential must never reach platform routes (ADR 0005, 0029 Decision 5). T4 registers the Console audience; then
+// accept its credential here with a live `PlatformOperator {status:'ACTIVE'}` check instead of this token.
 fn platform(config: &AppConfig, h: &HeaderMap) -> Result<(), Failure> {
     internal_token(config.tenant_registry_admin_token.as_deref(), h)
 }
@@ -110,6 +112,32 @@ async fn put_school(
     found(&state, &tenant).await
 }
 
+async fn staff(state: &AppState, h: &HeaderMap) -> Result<crate::handlers::auth_helper::AdminActor, Failure> {
+    crate::handlers::auth_helper::require_staff(state, h)
+        .await
+        .map_err(|(status, _)| refuse(status, if status == StatusCode::UNAUTHORIZED { "UNAUTHORIZED" } else { "DEPENDENCY_UNAVAILABLE" }, json!({})))
+}
+
+/// The tenant's own profile and brand, for its tenant-wide Owner (ADR 0029 Decision 6; Admin screen in T6).
+async fn get_profile(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
+    let actor = staff(&state, &h).await?;
+    tenant_id(&tenant)?;
+    repository::owner_profile(&state.graph, &actor, &tenant).await?.map(Json).ok_or_else(not_found)
+}
+
+async fn put_profile(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Json<ProfileInput>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let actor = staff(&state, &h).await?;
+    tenant_id(&tenant)?;
+    let Json(input) = body.map_err(|_| invalid())?;
+    repository::save_profile(&state.graph, &actor, &tenant, input.validated().ok_or_else(invalid)?).await?;
+    repository::owner_profile(&state.graph, &actor, &tenant).await?.map(Json).ok_or_else(not_found)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
@@ -117,6 +145,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
         .route("/api/v1/sis-service/internal/tenants", get(get_by_host))
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
+        .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile", get(get_profile).put(put_profile))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
 }
 

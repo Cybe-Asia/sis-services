@@ -152,7 +152,7 @@ impl View {
         self.facts.person(id).filter(|p| {
             self.readable.iter().any(|s| {
                 p.school_ids.iter().any(|x| x == s)
-                    || (p.owner() && p.school_ids.is_empty() && p.tenant_ids.is_empty())
+                    || p.unscoped_owner(&self.facts.tenant)
             })
         })
     }

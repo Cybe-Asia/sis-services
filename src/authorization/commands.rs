@@ -61,12 +61,10 @@ pub async fn live_session(
     headers: &axum::http::HeaderMap,
     tenant: &str,
 ) -> Result<(String, String), Failure> {
-    let (actor, role, schools, tenants) =
-        crate::learning_access::any_staff_session(config, headers)
-            .await?
-            .staff_scope();
-    let unscoped = role == "owner" && schools.is_empty() && tenants.is_empty();
-    if !unscoped && !tenants.iter().any(|t| t == tenant) {
+    let (actor, role, _, tenants) = crate::learning_access::any_staff_session(config, headers)
+        .await?
+        .staff_scope();
+    if !tenants.iter().any(|t| t == tenant) {
         return Err(forbidden(json!({})));
     }
     Ok((actor, role))

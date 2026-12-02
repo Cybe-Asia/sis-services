@@ -1,6 +1,7 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
 //! tenant (and its schools) run one at a time; host and tenant-id uniqueness are also graph constraints.
-use super::model::{SchoolInput, Status, TenantInput};
+use super::model::{ProfileInput, SchoolInput, Status, TenantInput};
+use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use axum::http::StatusCode;
 use neo4rs::{query, Graph, Query, Row, Txn};
@@ -225,6 +226,69 @@ pub async fn save_school(graph: &Graph, tenant: &str, school: &str, input: Schoo
                 .param("code", input.code.clone())
                 .param("from", input.grade_from)
                 .param("to", input.grade_to);
+            tx.run(q).await.map_err(unavailable)
+        })
+    })
+    .await
+}
+
+/// The caller is a tenant-wide Owner of `tenant`: an active Owner without teams or schools whose own tenant it
+/// is (ADR 0029 Decision 4), on its current staff credential. School-scoped Owners and other tenants refuse.
+const TENANT_OWNER: &str = concat!(
+    "MATCH(u:User {id:$subject})-[link:STAFF_MEMBER]->(a:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) \
+     WHERE u.staffMemberId=a.id AND 'owner' IN coalesce(a.roles,[]) AND size(coalesce(a.teamIds,[]))=0 \
+     AND datetime.realtime().epochSeconds<$expires AND ",
+    crate::tenancy::unscoped_in!("a", "$tenant"),
+    " AND NOT EXISTS {MATCH(other:StaffMember {id:a.id}) WHERE other<>a} \
+     AND NOT EXISTS {MATCH(u)-[other:STAFF_MEMBER]->() WHERE other<>link} RETURN a.id AS id"
+);
+
+fn owner_check(actor: &AdminActor, tenant: &str) -> Query {
+    query(TENANT_OWNER)
+        .param("subject", actor.subject.as_str())
+        .param("actor", actor.staff.as_str())
+        .param("expires", actor.expires)
+        .param("tenant", tenant)
+}
+
+/// The tenant as its own Owner reads it; `None` (404) for an unknown tenant or one the caller does not own,
+/// so another tenant's id reveals nothing.
+pub async fn owner_profile(graph: &Graph, actor: &AdminActor, tenant: &str) -> Result<Option<Value>, Failure> {
+    let mut rows = graph.execute(owner_check(actor, tenant)).await.map_err(unavailable)?;
+    if rows.next().await.map_err(unavailable)?.is_none() {
+        return Ok(None);
+    }
+    by_id(graph, tenant).await
+}
+
+/// Name and brand only, by the tenant's own Owner, with optimistic concurrency. A suspended or archived
+/// tenant is read-only here; the platform changes its status.
+pub async fn save_profile(graph: &Graph, actor: &AdminActor, tenant: &str, input: ProfileInput) -> Result<(), Failure> {
+    let (tenant, actor) = (tenant.to_owned(), (actor.subject.clone(), actor.staff.clone(), actor.expires));
+    in_txn(graph, move |tx| {
+        Box::pin(async move {
+            let actor = AdminActor { subject: actor.0, staff: actor.1, expires: actor.2 };
+            let (version, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+            // Checked after the tenant lock, so a membership ended meanwhile refuses.
+            first(tx, owner_check(&actor, &tenant)).await?.ok_or_else(not_found)?;
+            if !matches!(status, Some(Status::Trial | Status::Active)) {
+                return Err(conflict("TENANT_NOT_ACTIVE"));
+            }
+            if version != input.expected_version {
+                return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
+            }
+            let b = &input.brand;
+            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.name=$name, t.display_name=$display_name, \
+                t.logo_url=$logo_url, t.primary_color=$primary, t.secondary_color=$secondary, t.accent_color=$accent, \
+                t.version=t.version+1, t.updated_at=datetime(), t.updated_by_staff_member_id=$actor")
+                .param("tenant", tenant.as_str())
+                .param("name", input.name.clone())
+                .param("display_name", b.display_name.clone())
+                .param("logo_url", b.logo_url.clone())
+                .param("primary", b.primary_color.clone())
+                .param("secondary", b.secondary_color.clone())
+                .param("accent", b.accent_color.clone())
+                .param("actor", actor.staff.as_str());
             tx.run(q).await.map_err(unavailable)
         })
     })

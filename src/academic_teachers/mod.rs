@@ -201,9 +201,8 @@ async fn context(
         crate::learning_access::any_staff_session(&state.config, &headers)
             .await?
             .staff_scope();
-    let all = role == "owner" && schools.is_empty() && tenants.is_empty();
     let rows = deadline(async {
-        let rows = repository::schools(&state.graph, &actor, schools, tenants, all)
+        let rows = repository::schools(&state.graph, &actor, schools, tenants)
             .await
             .map_err(unavailable)?;
         let mut allowed = BTreeMap::new();

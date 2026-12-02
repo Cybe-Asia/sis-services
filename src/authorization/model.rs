@@ -479,20 +479,20 @@ impl Staff {
     pub fn owner(&self) -> bool {
         self.has("owner")
     }
-    /// Today's `staff_capability::owner` fragment: an Owner without teams, unscoped or scoped to
-    /// the school and tenant, as one Staff Member node.
+    /// Today's `staff_capability::owner` fragment: an Owner without teams, unscoped within its own
+    /// tenant (ADR 0029) or scoped to the school and tenant, as one Staff Member node.
     fn owner_of(&self, tenant: &str, school: Option<&str>) -> bool {
         self.active()
             && self.owner()
             && self.team_ids.is_empty()
-            && ((self.school_ids.is_empty() && self.tenant_ids.is_empty())
+            && ((self.school_ids.is_empty() && crate::tenancy::home_tenant(&self.tenant_ids, tenant))
                 || school.is_some_and(|s| {
                     self.school_ids.iter().any(|x| x == s)
                         && self.tenant_ids.iter().any(|x| x == tenant)
                 }))
     }
-    pub fn unscoped_owner(&self) -> bool {
-        self.owner_of("", None)
+    pub fn unscoped_owner(&self, tenant: &str) -> bool {
+        self.owner_of(tenant, None)
     }
     /// Today's role branch of `staff_capability::authority`: never an Owner.
     pub fn member(&self, role: &str, tenant: &str, school: &str) -> bool {
@@ -682,7 +682,7 @@ impl Facts {
             // An Owner holds everything within its schools and nothing through other sources,
             // as today's role checks never combine Owner with another role.
             let all = reference().all();
-            if person.unscoped_owner() {
+            if person.unscoped_owner(tenant) {
                 out.push(Holding {
                     source: derived("owner", None, "", 0),
                     scope: Scope::tenant(),

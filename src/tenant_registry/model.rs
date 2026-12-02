@@ -125,15 +125,7 @@ impl TenantInput {
             return None;
         }
         let hosts = self.hosts.iter().map(|h| host(h)).collect::<Option<Vec<_>>>()?;
-        let b = self.brand;
-        let display_name = match b.display_name {
-            Some(d) => Some(text(&d, 200)?),
-            None => None,
-        };
-        let colours_ok = [&b.primary_color, &b.secondary_color, &b.accent_color]
-            .iter()
-            .all(|c| c.as_deref().is_none_or(colour));
-        if !unique(&hosts) || !colours_ok || !b.logo_url.as_deref().is_none_or(logo) {
+        if !unique(&hosts) {
             return None;
         }
         Some(TenantInput {
@@ -141,9 +133,40 @@ impl TenantInput {
             name,
             plan,
             entitlements: self.entitlements,
-            brand: Brand { display_name, ..b },
+            brand: self.brand.validated()?,
             hosts,
         })
+    }
+}
+
+impl Brand {
+    pub fn validated(self) -> Option<Brand> {
+        let display_name = match self.display_name {
+            Some(d) => Some(text(&d, 200)?),
+            None => None,
+        };
+        let colours_ok = [&self.primary_color, &self.secondary_color, &self.accent_color]
+            .iter()
+            .all(|c| c.as_deref().is_none_or(colour));
+        (colours_ok && self.logo_url.as_deref().is_none_or(logo)).then_some(Brand { display_name, ..self })
+    }
+}
+
+/// `PUT /admin/tenants/:id/profile`: what a tenant's own Owner may change. Status, plan, entitlements and
+/// hosts stay platform-only, so naming them is refused as an unknown field.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileInput {
+    pub expected_version: i64,
+    pub name: String,
+    #[serde(default)]
+    pub brand: Brand,
+}
+
+impl ProfileInput {
+    pub fn validated(self) -> Option<ProfileInput> {
+        (self.expected_version > 0).then_some(())?;
+        Some(ProfileInput { expected_version: self.expected_version, name: text(&self.name, 200)?, brand: self.brand.validated()? })
     }
 }
 
@@ -245,6 +268,22 @@ mod tests {
             json!({"expectedVersion":0,"name":"X\u{0007}"}),
         ] {
             assert!(tenant(bad.clone()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn profile_input_takes_name_and_brand_only() {
+        let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
+        assert!(profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"primaryColor":"#112233"}})).is_some());
+        for bad in [
+            json!({"expectedVersion":3,"name":"X","status":"active"}),
+            json!({"expectedVersion":3,"name":"X","plan":"gold"}),
+            json!({"expectedVersion":3,"name":"X","entitlements":["shop"]}),
+            json!({"expectedVersion":3,"name":"X","hosts":["b.example.id"]}),
+            json!({"expectedVersion":0,"name":"X"}),
+            json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
+        ] {
+            assert!(profile(bad.clone()).is_none(), "{bad}");
         }
     }
 

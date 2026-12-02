@@ -12,10 +12,12 @@ fn member(role: &str, schools: &[&str], tenants: &[&str]) -> Teacher {
 }
 #[test]
 fn owner_requires_explicit_complete_scope_and_preserves_real_role() {
-    let global = member("owner", &[], &[]);
-    assert!(global.valid());
-    assert!(global.select(&Selection::default()).is_err());
-    let selected = member("owner", &[], &[])
+    // ADR 0029: Auth lists every Owner's tenant and schools; empty lists are never "every school".
+    assert!(!member("owner", &[], &[]).valid());
+    let owner = member("owner", &["school"], &["tenant"]);
+    assert!(owner.valid());
+    assert!(owner.select(&Selection::default()).is_err());
+    let selected = member("owner", &["school"], &["tenant"])
         .select(&Selection {
             school_id: Some("school".into()),
             tenant_id: Some("tenant".into()),

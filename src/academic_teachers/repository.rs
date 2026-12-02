@@ -19,11 +19,12 @@ pub(crate) fn authorized(school: &str, tenant: &str) -> String {
     )
 }
 /// The caller is one active Staff Member whose own lists cover the school (an unscoped Owner covers
-/// every school), and the school one School node. Who may read is then decided by capability
+/// every school of its own tenant), and the school one School node. Who may read is then decided by capability
 /// (`academic.staffing.read` at the school, ADR 0018 slice 6).
 fn known(school: &str, tenant: &str) -> String {
+    let unscoped = crate::tenancy::unscoped_for("a", tenant);
     format!(
-        "MATCH(a:StaffMember {{id:$actor}}) WHERE a.membershipStatus='ACTIVE' AND (({school} IN coalesce(a.schoolIds,[]) AND {tenant} IN coalesce(a.tenantIds,[])) OR ('owner' IN coalesce(a.roles,[]) AND size(coalesce(a.schoolIds,[]))=0 AND size(coalesce(a.tenantIds,[]))=0)) AND NOT EXISTS {{MATCH(other:StaffMember {{id:a.id}}) WHERE other<>a}} AND EXISTS {{MATCH(:School {{school_id:{school},tenant_id:{tenant}}})}} AND NOT EXISTS {{MATCH(one:School {{school_id:{school},tenant_id:{tenant}}}),(two:School {{school_id:{school},tenant_id:{tenant}}}) WHERE one<>two}}"
+        "MATCH(a:StaffMember {{id:$actor}}) WHERE a.membershipStatus='ACTIVE' AND (({school} IN coalesce(a.schoolIds,[]) AND {tenant} IN coalesce(a.tenantIds,[])) OR ('owner' IN coalesce(a.roles,[]) AND {unscoped})) AND NOT EXISTS {{MATCH(other:StaffMember {{id:a.id}}) WHERE other<>a}} AND EXISTS {{MATCH(:School {{school_id:{school},tenant_id:{tenant}}})}} AND NOT EXISTS {{MATCH(one:School {{school_id:{school},tenant_id:{tenant}}}),(two:School {{school_id:{school},tenant_id:{tenant}}}) WHERE one<>two}}"
     )
 }
 const SECTIONS: &str = "MATCH(sec:Section {school_id:$school,tenant_id:$tenant,academic_year:$year,status:'active'}) WHERE NOT EXISTS {MATCH(o:Section {section_id:sec.section_id}) WHERE o<>sec} RETURN sec.section_id AS id,coalesce(sec.name,sec.section_id) AS name,coalesce(sec.year_group,'') AS grade,sec.homeroom_staff_member_id AS homeroom ORDER BY id LIMIT 201";
@@ -250,17 +251,15 @@ pub async fn schools(
     actor: &str,
     schools: Vec<String>,
     tenants: Vec<String>,
-    all: bool,
 ) -> Result<Vec<School>, Error> {
     let body = format!(
-        "MATCH(sec:Section {{status:'active'}}) WHERE ($all OR (sec.school_id IN $schools AND sec.tenant_id IN $tenants)) AND coalesce(sec.academic_year,'')<>'' WITH sec.school_id AS school,sec.tenant_id AS tenant,sec.academic_year AS year,count(sec) AS classes CALL {{ WITH school,tenant {} RETURN count(a) AS allowed }} WITH school,tenant,year,classes WHERE allowed=1 RETURN school,tenant,year,classes ORDER BY school,tenant,year DESC LIMIT 101",
+        "MATCH(sec:Section {{status:'active'}}) WHERE sec.school_id IN $schools AND sec.tenant_id IN $tenants AND coalesce(sec.academic_year,'')<>'' WITH sec.school_id AS school,sec.tenant_id AS tenant,sec.academic_year AS year,count(sec) AS classes CALL {{ WITH school,tenant {} RETURN count(a) AS allowed }} WITH school,tenant,year,classes WHERE allowed=1 RETURN school,tenant,year,classes ORDER BY school,tenant,year DESC LIMIT 101",
         known("school", "tenant")
     );
     let q = query(&body)
         .param("actor", actor)
         .param("schools", schools)
-        .param("tenants", tenants)
-        .param("all", all);
+        .param("tenants", tenants);
     let mut out = vec![];
     for r in rows(graph, q, 100).await? {
         out.push(School {

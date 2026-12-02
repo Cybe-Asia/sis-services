@@ -67,8 +67,8 @@ impl Teacher {
             && [&self.school_ids, &self.tenant_ids]
                 .iter()
                 .all(|ids| ids.len() <= 64 && ids.iter().all(|id| identifier(id)))
-            && ((self.is_owner() && self.school_ids.is_empty() && self.tenant_ids.is_empty())
-                || (!self.school_ids.is_empty() && !self.tenant_ids.is_empty()))
+            && !self.school_ids.is_empty()
+            && !self.tenant_ids.is_empty()
     }
     pub fn select(
         mut self,
@@ -82,7 +82,6 @@ impl Teacher {
         }
         if let Some((school, tenant)) = selected {
             if !super::staff_capability::live_scope(
-                self.is_owner(),
                 &self.school_ids,
                 &self.tenant_ids,
                 school,
@@ -167,16 +166,15 @@ pub const SHOP_AUDIENCE: &str = "shop-api";
 /// are not teachers. The caller decides what they may do from their role and capabilities.
 pub async fn shop_staff(config: &AppConfig, headers: &HeaderMap) -> Result<Teacher, Failure> {
     let member = module_member(config, headers, SHOP_AUDIENCE).await?;
-    let owner = member.is_owner();
+    // Auth lists every Owner's tenant and schools (ADR 0029): empty lists never mean "every school".
     let scoped = !member.school_ids.is_empty() && !member.tenant_ids.is_empty();
-    let unscoped = member.school_ids.is_empty() && member.tenant_ids.is_empty();
     if !member.active
         || !identifier(&member.staff_member_id)
         || member.roles.is_empty()
         || ![&member.school_ids, &member.tenant_ids]
             .iter()
             .all(|ids| ids.len() <= 64 && ids.iter().all(|id| identifier(id)))
-        || !(scoped || (owner && unscoped))
+        || !scoped
     {
         return Err(super::failure(StatusCode::FORBIDDEN));
     }

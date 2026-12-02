@@ -17,7 +17,7 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
     let in_week = from + 7 * 3_600_000 + 30 * 60_000;
     let seed = [
         "CREATE(:School {school_id:'school',tenant_id:'tenant'}) CREATE(:School {school_id:'school-2',tenant_id:'tenant'})".to_string(),
-        "CREATE(:StaffMember {id:'admin',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:[]}) CREATE(:StaffMember {id:'elsewhere',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school-2'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'suspended',membershipStatus:'SUSPENDED',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']})".into(),
+        "CREATE(:StaffMember {id:'admin',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner-b',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:['tenant-b']}) CREATE(:StaffMember {id:'elsewhere',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school-2'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'suspended',membershipStatus:'SUSPENDED',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']})".into(),
         "CREATE(:StaffMember {id:'t1',displayName:'Siti Rahma',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t2',displayName:'Budi',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t3',displayName:'Former',membershipStatus:'DISABLED',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t4',displayName:'Other school',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school-2'],tenantIds:['tenant']})".into(),
         "CREATE(:Section {section_id:'7A',name:'7A',year_group:'Year 7',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active',homeroom_staff_member_id:'t1'}) CREATE(:Section {section_id:'8A',name:'8A',year_group:'Year 8',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active'}) CREATE(:Section {section_id:'9A',name:'9A',year_group:'Year 9',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'archived',homeroom_staff_member_id:'t2'}) CREATE(:Section {section_id:'OLD',name:'7A',year_group:'Year 7',academic_year:'2025/2026',school_id:'school',tenant_id:'tenant',status:'active'})".into(),
         meeting("m-week", "7A", "t1", in_week, "published"),
@@ -35,6 +35,8 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
     for (actor, allowed) in [
         ("admin", true),
         ("owner", true),
+        // ADR 0029: a tenant-wide Owner of another tenant is refused.
+        ("owner-b", false),
         ("elsewhere", false),
         ("suspended", false),
         ("t1", false),
@@ -93,7 +95,6 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
         "admin",
         vec!["school".into()],
         vec!["tenant".into()],
-        false,
     )
     .await
     .unwrap();
@@ -101,7 +102,8 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
         years(mine),
         vec!["school:2026/2027:2", "school:2025/2026:1"]
     );
-    let owner = repo::schools(&g, "owner", vec![], vec![], true)
+    // Auth lists an Owner's schools (ADR 0029); empty lists never mean every school.
+    let owner = repo::schools(&g, "owner", vec!["school".into()], vec!["tenant".into()])
         .await
         .unwrap();
     assert_eq!(
@@ -113,13 +115,12 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
         "elsewhere",
         vec!["school-2".into()],
         vec!["tenant".into()],
-        false,
     )
     .await
     .unwrap();
     assert!(other.is_empty());
     // A school administrator cannot widen the lists past their own scope.
-    let widened = repo::schools(&g, "elsewhere", vec![], vec![], true)
+    let widened = repo::schools(&g, "elsewhere", vec![], vec![])
         .await
         .unwrap();
     assert!(widened.is_empty());

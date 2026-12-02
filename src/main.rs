@@ -52,6 +52,7 @@ mod school_articles;
 mod school_broadcasts;
 mod student_push;
 mod tenant_registry;
+mod tenancy;
 mod school_rooms;
 mod student_biodata;
 mod extra_curricular;

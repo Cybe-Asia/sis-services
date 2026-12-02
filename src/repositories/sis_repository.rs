@@ -41,8 +41,8 @@ pub struct CreateSectionInput {
     pub name: String,
     pub year_group: String,
     pub academic_year: String,
-    /// Optional; defaults to "TENANT-001" so MVP callers don't need to
-    /// pass tenant context. Kept explicit for future multi-tenant work.
+    /// Optional. The class belongs to the school's own tenant (ADR 0029); a tenant named here must
+    /// be that one.
     pub tenant_id: Option<String>,
 }
 
@@ -71,10 +71,10 @@ pub async fn create_section(
     }
     let section_id = format!("SEC-{}", Uuid::new_v4());
     let now = Utc::now();
-    let tenant = input
-        .tenant_id
-        .clone()
-        .unwrap_or_else(|| "TENANT-001".to_string());
+    let tenant = school_tenant(graph, &input.school_id).await?;
+    if input.tenant_id.as_ref().is_some_and(|named| *named != tenant) {
+        return Err(admin_boundary::forbidden());
+    }
     let q = query(
         "CREATE (s:Section { \
             section_id: $id, tenant_id: $tenant, school_id: $school, \
@@ -120,6 +120,26 @@ pub async fn create_section(
     Err(RepositoryError::DbError("failed to create section".into()))
 }
 
+/// The tenant of exactly one `School` node; anything else is refused, as `Resource::List` does.
+/// The write transaction checks the pair and the caller's scope again.
+async fn school_tenant(graph: &Graph, school: &str) -> Result<String, RepositoryError> {
+    let mut rows = graph
+        .execute(
+            query("MATCH(school:School {school_id:$school}) RETURN school.tenant_id AS tenant LIMIT 2")
+                .param("school", school),
+        )
+        .await
+        .map_err(|e| RepositoryError::DbError(e.to_string()))?;
+    let mut tenants = Vec::new();
+    while let Some(row) = rows.next().await.map_err(|e| RepositoryError::DbError(e.to_string()))? {
+        tenants.push(row.get::<String>("tenant").unwrap_or_default());
+    }
+    match <[String; 1]>::try_from(tenants) {
+        Ok([tenant]) if !tenant.is_empty() => Ok(tenant),
+        _ => Err(admin_boundary::forbidden()),
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct ListSectionFilters {
     pub school: Option<String>,
@@ -133,7 +153,7 @@ pub async fn list_sections(
     actor: &AdminActor,
     filters: &ListSectionFilters,
 ) -> Result<Vec<Section>, RepositoryError> {
-    let mut wheres: Vec<String> = vec!["EXISTS {MATCH(school:School {school_id:s.school_id,tenant_id:s.tenant_id}) WHERE NOT EXISTS {MATCH(other:School {school_id:s.school_id}) WHERE other<>school}}".into(), "NOT EXISTS {MATCH(other:Section {section_id:s.section_id}) WHERE other<>s}".into(), "(('owner' IN coalesce(a.roles,[]) AND size(coalesce(a.schoolIds,[]))=0 AND size(coalesce(a.tenantIds,[]))=0) OR (s.school_id IN coalesce(a.schoolIds,[]) AND s.tenant_id IN coalesce(a.tenantIds,[])))".into()];
+    let mut wheres: Vec<String> = vec!["EXISTS {MATCH(school:School {school_id:s.school_id,tenant_id:s.tenant_id}) WHERE NOT EXISTS {MATCH(other:School {school_id:s.school_id}) WHERE other<>school}}".into(), "NOT EXISTS {MATCH(other:Section {section_id:s.section_id}) WHERE other<>s}".into(), concat!("(('owner' IN coalesce(a.roles,[]) AND ", crate::tenancy::unscoped_in!("a", "s.tenant_id"), ") OR (s.school_id IN coalesce(a.schoolIds,[]) AND s.tenant_id IN coalesce(a.tenantIds,[])))").into()];
     // Staff let in by a capability see the classes of the schools where they hold it.
     wheres.push("(any(role IN coalesce(a.roles,[]) WHERE role IN ['owner','school_admin']) OR s.school_id IN $capable_schools)".into());
     if filters.school.is_some() {

@@ -6,6 +6,7 @@ mod learning_access;
 mod models;
 mod school_articles;
 mod school_portal;
+mod tenancy;
 mod utils;
 #[derive(Clone)]
 pub struct AppState {

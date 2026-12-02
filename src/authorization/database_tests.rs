@@ -131,7 +131,7 @@ async fn fixture() -> Graph {
     super::init(&g).await.unwrap();
     for statement in [
         "CREATE(:School {school_id:'school',tenant_id:'tenant',name:'IISS'}) CREATE(:School {school_id:'school-2',tenant_id:'tenant',name:'IIHS'})",
-        "CREATE(:StaffMember {id:'owner',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:[]}) CREATE(:StaffMember {id:'owner-a',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner-team',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:['school'],tenantIds:['tenant'],teamIds:['team']})",
+        "CREATE(:StaffMember {id:'owner',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner-a',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'owner-team',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:['school'],tenantIds:['tenant'],teamIds:['team']})",
         "CREATE(:StaffMember {id:'admin',displayName:'Ayu Admin',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'admin-2',membershipStatus:'ACTIVE',roles:['school_admin'],schoolIds:['school-2'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'admin-off',membershipStatus:'DISABLED',roles:['school_admin'],schoolIds:['school'],tenantIds:['tenant']})",
         "CREATE(:StaffMember {id:'t-home',displayName:'Siti Rahmawati',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t-assigned',displayName:'Budi Santoso',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t-grant',displayName:'Dewi Lestari',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t-revoked',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t-off',membershipStatus:'DISABLED',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE(:StaffMember {id:'t-other',membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:['school-2'],tenantIds:['tenant']})",
         "CREATE(:Section {section_id:'7A',name:'7A',year_group:'Year 7',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active',homeroom_staff_member_id:'t-home'}) CREATE(:Section {section_id:'7B',name:'7B',year_group:'Year 7',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active'}) CREATE(:Section {section_id:'9A',name:'9A',year_group:'Year 9',academic_year:'2026/2027',school_id:'school',tenant_id:'tenant',status:'active'}) CREATE(:Section {section_id:'OLD',name:'7A',year_group:'Year 7',academic_year:'2025/2026',school_id:'school',tenant_id:'tenant',status:'archived',homeroom_staff_member_id:'t-grant'}) CREATE(:Section {section_id:'10A',name:'10A',year_group:'Year 10',academic_year:'2026/2027',school_id:'school-2',tenant_id:'tenant',status:'active'})",
@@ -2164,8 +2164,9 @@ async fn authorization_graph_service_held_read() {
     }
     let unscoped = held("owner").await;
     assert_eq!(
-        unscoped["capabilities"]["billing.payment.read"], empty,
-        "an unscoped Owner names no tenant"
+        unscoped["capabilities"]["billing.payment.read"]["tenants"],
+        serde_json::json!(["tenant"]),
+        "an unscoped Owner holds its own tenant (ADR 0029)"
     );
     let scoped = held("owner-a").await;
     assert_eq!(

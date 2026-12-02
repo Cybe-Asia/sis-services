@@ -39,18 +39,14 @@ async fn reader(
         crate::learning_access::any_staff_session(config, headers)
             .await?
             .staff_scope();
-    if role == "owner" && schools.is_empty() && tenants.is_empty() {
-        return Ok(Reader {
-            actor,
-            schools: None,
-        });
-    }
     if !tenants.iter().any(|t| t == tenant) {
         return Err(refuse(StatusCode::FORBIDDEN, "FORBIDDEN", json!({})));
     }
+    // Auth lists an Owner's schools whether or not it is tenant-wide (ADR 0029), so an Owner's
+    // reach comes from its live Staff Member node in the facts, which knows.
     Ok(Reader {
         actor,
-        schools: Some(schools),
+        schools: (role != "owner").then_some(schools),
     })
 }
 

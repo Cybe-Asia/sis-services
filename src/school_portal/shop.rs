@@ -113,20 +113,17 @@ pub(super) struct Staff {
     pub tenant_ids: Vec<String>,
 }
 
-/// The schools of the membership (every school for an unscoped Owner), each with what the caller may
+/// The schools of the membership (Auth lists an Owner's schools, ADR 0029), each with what the caller may
 /// do in its Shop. A school that is not one `School` node of its tenant is left out.
 pub(super) async fn staff(graph: &Graph, member: &Staff) -> Result<Value, Failure> {
     let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE);
-    let everywhere =
-        member.role == "owner" && member.school_ids.is_empty() && member.tenant_ids.is_empty();
     let mut rows = graph
         .execute(
             query(
                 "MATCH(sc:School) WHERE coalesce(sc.school_id,'')<>'' AND coalesce(sc.tenant_id,'')<>'' \
-                   AND ($everywhere OR (sc.school_id IN $schools AND sc.tenant_id IN $tenants)) \
+                   AND sc.school_id IN $schools AND sc.tenant_id IN $tenants \
                  RETURN DISTINCT sc.school_id AS school,sc.tenant_id AS tenant ORDER BY tenant,school LIMIT 65",
             )
-            .param("everywhere", everywhere)
             .param("schools", member.school_ids.clone())
             .param("tenants", member.tenant_ids.clone()),
         )
@@ -491,7 +488,10 @@ mod tests {
                 vec![]
             },
         };
-        let owner = staff(&g, &member("owner", "owner", false)).await.unwrap();
+        // Auth lists a tenant-wide Owner's schools (ADR 0029); empty lists now reach nothing.
+        let owner = staff(&g, &Staff { school_ids: vec!["other".into(), "school".into()], ..member("owner", "owner", true) }).await.unwrap();
+        let empty = staff(&g, &member("owner", "owner", false)).await.unwrap();
+        assert_eq!(empty["schools"], json!([]));
         assert_eq!(owner["me"], json!({"id": "staff:owner", "role": "staff"}));
         assert_eq!(
             owner["schools"],
@@ -522,7 +522,7 @@ mod tests {
             CREATE(:AuthorizationAssignment {id:'a-baker',tenant_id:'tenant',staff_member_id:'baker',template_code:'canteen',scope_type:'SCHOOL',school_id:'other',status:'active',version:1,updated_at:datetime()}) \
             CREATE(:StaffMember {id:'clerk',displayName:'Zaki',email:'clerk@example.test',membershipStatus:'ACTIVE',roles:['staff'],schoolIds:['school','other'],tenantIds:['tenant']}) \
             CREATE(:AuthorizationAssignment {id:'a-clerk',tenant_id:'tenant',staff_member_id:'clerk',template_code:'canteen',scope_type:'TENANT',status:'active',version:1,updated_at:datetime()}) \
-            CREATE(:StaffMember {id:'head',displayName:'Bu Rina',email:'head@example.test',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:[]}) \
+            CREATE(:StaffMember {id:'head',displayName:'Bu Rina',email:'head@example.test',membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:['tenant']}) \
             CREATE(:StaffMember {id:'guard',displayName:'Budi',email:'guard@example.test',membershipStatus:'ACTIVE',roles:['staff'],schoolIds:['school'],tenantIds:['tenant']})")).await.unwrap();
         let cook = staff(&g, &member("cook", "staff", true)).await.unwrap();
         assert_eq!(

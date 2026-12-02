@@ -118,16 +118,11 @@ async fn verified(
             return Err(failure(StatusCode::FORBIDDEN));
         }
     }
-    let owner = member
-        .roles
-        .as_ref()
-        .is_some_and(|roles| roles.iter().any(|r| r == "owner"));
     let (Some(schools), Some(tenants)) = (&member.school_ids, &member.tenant_ids) else {
         return Err(failure(StatusCode::FORBIDDEN));
     };
-    if !(owner && schools.is_empty() && tenants.is_empty())
-        && (schools.is_empty() || tenants.is_empty())
-    {
+    // Auth lists every Owner's tenant and schools (ADR 0029): empty lists never mean "every school".
+    if schools.is_empty() || tenants.is_empty() {
         return Err(failure(StatusCode::FORBIDDEN));
     }
     Ok(member)
@@ -160,7 +155,7 @@ pub(crate) async fn calendar_actor(
     }
     if let Some((school, tenant)) = selected {
         if !crate::school_portal::staff_capability::live_scope(
-            owner, &schools, &tenants, school, tenant,
+            &schools, &tenants, school, tenant,
         ) {
             return Err(failure(StatusCode::FORBIDDEN));
         }
@@ -211,7 +206,6 @@ pub(crate) async fn school_staff_actor(
 ) -> Result<(String, String), Failure> {
     let (actor, role, schools, tenants) = any_staff_session(config, headers).await?.staff_scope();
     if !crate::school_portal::staff_capability::live_scope(
-        role == "owner",
         &schools,
         &tenants,
         school_id,
@@ -369,7 +363,6 @@ impl StaffSession {
             return Err(failure(StatusCode::FORBIDDEN));
         };
         if !crate::school_portal::staff_capability::live_scope(
-            owner,
             schools,
             tenants,
             school_id,
@@ -392,7 +385,7 @@ mod parent_binding;
 mod prework_policy;
 pub(crate) mod timetable;
 
-const SCOPE: &str = "MATCH (sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) SET sec.learning_access_lock=coalesce(sec.learning_access_lock,0)+1 WITH sec MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((size(coalesce(actor.schoolIds,[]))=0 AND size(coalesce(actor.tenantIds,[]))=0) OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) WITH actor,sec";
+const SCOPE: &str = concat!("MATCH (sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) SET sec.learning_access_lock=coalesce(sec.learning_access_lock,0)+1 WITH sec MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((", crate::tenancy::unscoped_in!("actor", "$tenant"), ") OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) WITH actor,sec");
 /// Class Learning access and the prework rule (ADR 0018 slice 7): Owners and school administrators
 /// by role, and members of the school holding this capability.
 pub(crate) const CLASS_ACCESS_MANAGE: &str = "academic.class_access.manage";
@@ -413,7 +406,7 @@ pub(crate) fn scope() -> String {
     with_capable(SCOPE, "WITH actor,sec")
 }
 pub const TEACHER_QUERY:&str="MATCH (teacher:StaffMember {id:$target}) WHERE $active=false OR (teacher.membershipStatus='ACTIVE' AND 'teacher' IN coalesce(teacher.roles,[]) AND $school IN coalesce(teacher.schoolIds,[]) AND $tenant IN coalesce(teacher.tenantIds,[]) AND sec.status='active') OPTIONAL MATCH (existing:LearningTeachingGrant {key:$key}) WITH actor,sec,existing WHERE (existing IS NULL AND $version=0 AND $active=true) OR (existing.version=$version AND existing.staff_member_id=$target AND existing.section_id=$section AND existing.school_id=$school AND existing.tenant_id=$tenant) MERGE (grant:LearningTeachingGrant {key:$key}) ON CREATE SET grant.version=0,grant.staff_member_id=$target,grant.section_id=$section,grant.school_id=$school,grant.tenant_id=$tenant SET grant.version=grant.version+1,grant.status=$status,grant.updated_at=datetime() CREATE (:LearningAccessAudit {id:$audit,actor_id:$actor,actor_role:CASE WHEN 'owner' IN coalesce(actor.roles,[]) THEN 'owner' WHEN 'school_admin' IN coalesce(actor.roles,[]) THEN 'school_admin' ELSE 'staff' END,target_id:$target,record_key:$key,kind:'teaching',school_id:$school,tenant_id:$tenant,version:grant.version,status:$status,created_at:datetime()}) RETURN grant.version AS version";
-pub const STUDENT_QUERY:&str="MATCH (u:User {id:$target}) MERGE (lock:LearningBindingLock {key:'user|'+$target}) ON CREATE SET lock.version=0 SET lock.version=lock.version+1 WITH sec,u MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((size(coalesce(actor.schoolIds,[]))=0 AND size(coalesce(actor.tenantIds,[]))=0) OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) WITH actor,sec,u MATCH (student:Student {studentId:$student}) WHERE $active=false OR (u.role='student' AND sec.status='active' AND EXISTS { MATCH (student)-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',tenant_id:$tenant,school_id:$school})-[:ENROLLED_IN]->(sec) }) OPTIONAL MATCH (existing:LearningStudentBinding {user_id:$target}) OPTIONAL MATCH (other:LearningStudentBinding {student_id:$student}) WITH actor,sec,u,existing,other WHERE ((existing IS NULL AND $version=0 AND $active=true) OR (existing.version=$version AND existing.student_id=$student AND existing.school_id=$school AND existing.tenant_id=$tenant)) AND (other IS NULL OR other.user_id=$target) MERGE (grant:LearningStudentBinding {user_id:$target}) ON CREATE SET grant.version=0,grant.student_id=$student,grant.school_id=$school,grant.tenant_id=$tenant SET grant.version=grant.version+1,grant.status=$status,grant.updated_at=datetime() CREATE (:LearningAccessAudit {id:$audit,actor_id:$actor,actor_role:CASE WHEN 'owner' IN coalesce(actor.roles,[]) THEN 'owner' WHEN 'school_admin' IN coalesce(actor.roles,[]) THEN 'school_admin' ELSE 'staff' END,target_id:$target,record_key:$target,kind:'student_binding',student_id:$student,school_id:$school,tenant_id:$tenant,version:grant.version,status:$status,created_at:datetime()}) RETURN grant.version AS version";
+pub const STUDENT_QUERY:&str=concat!("MATCH (u:User {id:$target}) MERGE (lock:LearningBindingLock {key:'user|'+$target}) ON CREATE SET lock.version=0 SET lock.version=lock.version+1 WITH sec,u MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((", crate::tenancy::unscoped_in!("actor", "$tenant"), ") OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) WITH actor,sec,u MATCH (student:Student {studentId:$student}) WHERE $active=false OR (u.role='student' AND sec.status='active' AND EXISTS { MATCH (student)-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',tenant_id:$tenant,school_id:$school})-[:ENROLLED_IN]->(sec) }) OPTIONAL MATCH (existing:LearningStudentBinding {user_id:$target}) OPTIONAL MATCH (other:LearningStudentBinding {student_id:$student}) WITH actor,sec,u,existing,other WHERE ((existing IS NULL AND $version=0 AND $active=true) OR (existing.version=$version AND existing.student_id=$student AND existing.school_id=$school AND existing.tenant_id=$tenant)) AND (other IS NULL OR other.user_id=$target) MERGE (grant:LearningStudentBinding {user_id:$target}) ON CREATE SET grant.version=0,grant.student_id=$student,grant.school_id=$school,grant.tenant_id=$tenant SET grant.version=grant.version+1,grant.status=$status,grant.updated_at=datetime() CREATE (:LearningAccessAudit {id:$audit,actor_id:$actor,actor_role:CASE WHEN 'owner' IN coalesce(actor.roles,[]) THEN 'owner' WHEN 'school_admin' IN coalesce(actor.roles,[]) THEN 'school_admin' ELSE 'staff' END,target_id:$target,record_key:$target,kind:'student_binding',student_id:$student,school_id:$school,tenant_id:$tenant,version:grant.version,status:$status,created_at:datetime()}) RETURN grant.version AS version");
 async fn ensure_schema(graph: &neo4rs::Graph) -> Result<(), Failure> {
     let mut schema = graph.execute(query("SHOW CONSTRAINTS YIELD name WHERE name IN ['learning_teaching_key','learning_student_user','learning_student_identity','learning_access_audit','learning_binding_lock'] RETURN count(*) AS count")).await.map_err(|_|failure(StatusCode::SERVICE_UNAVAILABLE))?;
     let count = schema
@@ -541,7 +534,7 @@ async fn read_membership(mut response: reqwest::Response) -> Result<Membership, 
     }
     serde_json::from_slice(&body).map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))
 }
-const READ_SCOPE: &str = "MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((size(coalesce(actor.schoolIds,[]))=0 AND size(coalesce(actor.tenantIds,[]))=0) OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) MATCH (sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant})";
+const READ_SCOPE: &str = concat!("MATCH (actor:StaffMember {id:$actor,membershipStatus:'ACTIVE'}) WHERE ((NOT 'owner' IN coalesce(actor.roles,[]) AND 'school_admin' IN coalesce(actor.roles,[]) AND $school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[])) OR ('owner' IN coalesce(actor.roles,[]) AND size(coalesce(actor.teamIds,[]))=0 AND ((", crate::tenancy::unscoped_in!("actor", "$tenant"), ") OR ($school IN coalesce(actor.schoolIds,[]) AND $tenant IN coalesce(actor.tenantIds,[]))) AND NOT EXISTS {MATCH(other:StaffMember {id:actor.id}) WHERE other<>actor} AND EXISTS {MATCH(:School {school_id:$school,tenant_id:$tenant})} AND NOT EXISTS {MATCH(one:School {school_id:$school,tenant_id:$tenant}),(two:School {school_id:$school,tenant_id:$tenant}) WHERE one<>two})) MATCH (sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant})");
 const READ_STUDENTS: &str = "MATCH (s:Student)-[:ENROLLED_AS]->(:EnrolledStudent {school_id:$school,tenant_id:$tenant})-[:ENROLLED_IN]->(sec) MATCH (g:LearningStudentBinding {student_id:s.studentId,school_id:$school,tenant_id:$tenant}) WITH DISTINCT g WHERE g.user_id>$after RETURN g.user_id AS target,g.student_id AS student,g.version AS version,g.status AS status ORDER BY target LIMIT 201";
 const READ_TEACHERS: &str = "MATCH (g:LearningTeachingGrant {section_id:sec.section_id,school_id:$school,tenant_id:$tenant}) WITH g WHERE g.staff_member_id>$after RETURN g.staff_member_id AS target,null AS student,g.version AS version,g.status AS status ORDER BY target LIMIT 201";
 fn read_query(student: bool) -> String {

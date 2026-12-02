@@ -9,11 +9,8 @@ fn staff(id: &str, roles: &[&str], schools: &[&str]) -> Staff {
         status: "ACTIVE".into(),
         roles: roles.iter().map(|r| r.to_string()).collect(),
         school_ids: schools.iter().map(|s| s.to_string()).collect(),
-        tenant_ids: if schools.is_empty() {
-            vec![]
-        } else {
-            vec!["tenant".into()]
-        },
+        // ADR 0029: every member names its tenant; an unscoped Owner is tenant-wide within it.
+        tenant_ids: vec!["tenant".into()],
         team_ids: vec![],
     }
 }
@@ -465,6 +462,19 @@ fn authorization_edited_templates_change_derived_access() {
 fn authorization_tenant_coverage_and_reading() {
     let f = facts();
     assert!(holds_tenant(&f, &f.holdings("owner"), MANAGE));
+    // ADR 0029 (T8): an Owner without schools reaches its own tenant only. One of another tenant, or a
+    // legacy Owner without tenantIds (the first tenant), holds nothing here.
+    let mut other = f.clone();
+    for (id, tenants) in [("owner", vec!["tenant-b".to_string()]), ("owner-legacy", vec![])] {
+        let mut s = staff(id, &["owner"], &[]);
+        s.tenant_ids = tenants;
+        other.staff.retain(|p| p.id != id);
+        other.staff.push(s);
+        assert!(other.holdings(id).is_empty(), "{id}");
+    }
+    let mut first = other.clone();
+    first.tenant = crate::tenancy::LEGACY_TENANT_ID.into();
+    assert!(holds_tenant(&first, &first.holdings("owner-legacy"), MANAGE));
     assert!(
         !holds_tenant(&f, &f.holdings("owner-a"), MANAGE),
         "one of two schools"

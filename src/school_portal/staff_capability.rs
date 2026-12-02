@@ -22,17 +22,16 @@ impl Selection {
     }
 }
 pub fn live_scope(
-    owner: bool,
     schools: &[String],
     tenants: &[String],
     school: &str,
     tenant: &str,
 ) -> bool {
-    (owner && schools.is_empty() && tenants.is_empty())
-        || (schools.contains(&school.into()) && tenants.contains(&tenant.into()))
+    // Auth lists every Owner's tenant and schools (ADR 0029), so no session means "every school".
+    schools.contains(&school.into()) && tenants.contains(&tenant.into())
 }
 pub fn owner(alias: &str, school: &str, tenant: &str) -> String {
-    format!("('owner' IN coalesce({alias}.roles,[]) AND size(coalesce({alias}.teamIds,[]))=0 AND ((size(coalesce({alias}.schoolIds,[]))=0 AND size(coalesce({alias}.tenantIds,[]))=0) OR ({school} IN coalesce({alias}.schoolIds,[]) AND {tenant} IN coalesce({alias}.tenantIds,[]))) AND NOT EXISTS {{MATCH(other:StaffMember {{id:{alias}.id}}) WHERE other<>{alias}}} AND EXISTS {{MATCH(:School {{school_id:{school},tenant_id:{tenant}}})}} AND NOT EXISTS {{MATCH(one:School {{school_id:{school},tenant_id:{tenant}}}),(two:School {{school_id:{school},tenant_id:{tenant}}}) WHERE one<>two}})")
+    format!("('owner' IN coalesce({alias}.roles,[]) AND size(coalesce({alias}.teamIds,[]))=0 AND (({}) OR ({school} IN coalesce({alias}.schoolIds,[]) AND {tenant} IN coalesce({alias}.tenantIds,[]))) AND NOT EXISTS {{MATCH(other:StaffMember {{id:{alias}.id}}) WHERE other<>{alias}}} AND EXISTS {{MATCH(:School {{school_id:{school},tenant_id:{tenant}}})}} AND NOT EXISTS {{MATCH(one:School {{school_id:{school},tenant_id:{tenant}}}),(two:School {{school_id:{school},tenant_id:{tenant}}}) WHERE one<>two}})", crate::tenancy::unscoped_for(alias, tenant))
 }
 /// ADR 0018 slice 7: a member of the school (not an Owner, who passes by role) whom the route found
 /// holding the area's capability there (`$capable`). Reads the caller's node, so a membership ended
