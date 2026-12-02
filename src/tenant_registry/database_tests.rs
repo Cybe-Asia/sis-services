@@ -142,6 +142,27 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(code(create(admin(), json!({"expectedVersion":6,"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
     assert_eq!(code(school("TENANT-002", "SCH-CONTOH", json!({"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
 
+    // Console list: platform token only, pages by tenant id, every tenant with its own schools only.
+    let list = |h: HeaderMap, limit: Option<i64>, cursor: Option<&str>| {
+        list_tenants(State(s.clone()), h, Ok(Query(PageQuery { limit, cursor: cursor.map(str::to_owned) })))
+    };
+    assert_eq!(code(list(read(), None, None).await).0, 401);
+    assert_eq!(code(list(admin(), Some(0), None).await).0, 400);
+    assert_eq!(code(list(admin(), Some(101), None).await).0, 400);
+    assert_eq!(code(list(admin(), None, Some("bad cursor")).await).0, 400);
+    let Json(first) = list(admin(), Some(1), None).await.unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["tenantId"], "TENANT-001");
+    assert_eq!(first["items"][0]["schools"].as_array().unwrap().len(), 2);
+    assert_eq!(first["nextCursor"], "TENANT-001");
+    let Json(second) = list(admin(), Some(1), Some("TENANT-001")).await.unwrap();
+    assert_eq!(second["items"][0]["tenantId"], "TENANT-002");
+    assert_eq!(second["items"][0]["schools"], json!([{"schoolId":"SCH-CONTOH","name":"SMP Contoh Satu","code":"SMPC","gradeFrom":7,"gradeTo":9,"status":"active"}]));
+    assert_eq!(second["nextCursor"], Value::Null);
+    let Json(all) = list(admin(), None, None).await.unwrap();
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    assert_eq!(all["nextCursor"], Value::Null);
+
     // An operator edit of TENANT-001 survives the next start-up.
     let Json(edited) = put_tenant(State(s.clone()), admin(), Path("TENANT-001".into()), tenant_body(json!({
         "expectedVersion":1,"name":"IIEC","hosts":["parent.twsi.school"],

@@ -230,7 +230,7 @@ async fn notify(
         Claim::Capped => return Err(refuse(StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")),
         Claim::Duplicate => true,
         Claim::Fresh => {
-            tokio::spawn(fan_out(s, key, n, everyone, quiet(now.hour())));
+            tokio::spawn(fan_out(s, q.tenant_id.clone(), key, n, everyone, quiet(now.hour())));
             false
         }
     };
@@ -250,12 +250,12 @@ fn wanted(everyone: Vec<Recipient>, quiet: bool) -> Vec<Recipient> {
 
 // shortcut: as for school broadcasts, the fan-out runs in this process; a restart mid-way leaves the
 // rest unpushed and the claim `sending`. Move to a durable outbox if that matters.
-async fn fan_out(s: AppState, key: String, n: Notice, everyone: Vec<Recipient>, quiet: bool) {
+async fn fan_out(s: AppState, tenant: String, key: String, n: Notice, everyone: Vec<Recipient>, quiet: bool) {
     let total = everyone.len() as i64;
     let wanted = wanted(everyone, quiet);
     let skipped = total - wanted.len() as i64;
     let (pushed, failed) =
-        match school_broadcasts::deliver(&s, &wanted, |r| push_payload(r, n.kind, &n.reference))
+        match school_broadcasts::deliver(&s, &tenant, &wanted, |r| push_payload(r, n.kind, &n.reference))
             .await
         {
             Some(outcome) => outcome,
@@ -314,7 +314,10 @@ async fn recipient(s: &AppState, h: &HeaderMap, q: &DeviceScope) -> Result<Strin
         (None, None) => None,
         _ => return Err(invalid()),
     };
-    let user = crate::school_portal::student_identity::actor(&s.config, h).await?;
+    let user = match &school {
+        Some(q) => crate::school_portal::student_identity::actor_in(&s.config, h, &q.tenant_id).await?,
+        None => crate::school_portal::student_identity::actor(&s.config, h).await?,
+    };
     let allowed = match &school {
         Some(q) => repository::student_in_school(&s.graph, &user, &q.school_id, &q.tenant_id).await,
         None => repository::student_enrolled(&s.graph, &user).await,

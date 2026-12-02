@@ -128,9 +128,11 @@ pub(crate) fn to_push(claim: &Claim, recipients: Vec<Recipient>) -> Vec<Recipien
 
 /// Fans the push out through notification-services `/api/push/v1/send`, `PUSH_BATCH` at a time, with
 /// [payload] per recipient. That service drops dead tokens and expired browser subscriptions as it
-/// sends. `None` when notification-services is not configured (nothing is sent).
+/// sends. Every send names `tenant` (notification-services `TENANT_SENDERS.md`). `None` when
+/// notification-services is not configured (nothing is sent).
 pub(crate) async fn deliver(
     s: &AppState,
+    tenant: &str,
     recipients: &[Recipient],
     payload: impl Fn(&Recipient) -> Value,
 ) -> Option<(i64, i64)> {
@@ -145,11 +147,13 @@ pub(crate) async fn deliver(
     for batch in recipients.chunks(PUSH_BATCH) {
         let mut set = tokio::task::JoinSet::new();
         for r in batch {
+            let mut body = payload(r);
+            body["tenantId"] = json!(tenant);
             let request = s
                 .http_client
                 .post(&url)
                 .header("X-Internal-Token", &token)
-                .json(&payload(r))
+                .json(&body)
                 .timeout(std::time::Duration::from_secs(15));
             set.spawn(async move {
                 request
@@ -171,8 +175,8 @@ pub(crate) async fn deliver(
 }
 // shortcut: the fan-out lives in this process; if it restarts mid-way the rest is not pushed and the
 // broadcast stays `sending` (notices are already posted). Move to a durable outbox if that matters.
-async fn fan_out(s: AppState, id: String, staff: bool, recipients: Vec<Recipient>) {
-    let (pushed, failed) = match deliver(&s, &recipients, |r| push_payload(r, staff)).await {
+async fn fan_out(s: AppState, tenant: String, id: String, staff: bool, recipients: Vec<Recipient>) {
+    let (pushed, failed) = match deliver(&s, &tenant, &recipients, |r| push_payload(r, staff)).await {
         Some(outcome) => outcome,
         None => {
             tracing::warn!(
@@ -202,6 +206,7 @@ async fn send(
     if !outcome.push.is_empty() {
         tokio::spawn(fan_out(
             s.clone(),
+            v.tenant_id.clone(),
             v.id.clone(),
             v.audience.staff(),
             outcome.push,

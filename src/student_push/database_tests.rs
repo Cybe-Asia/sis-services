@@ -150,12 +150,12 @@ async fn students_register_their_own_device_and_only_willing_students_of_the_cla
         let key = format!("{m}|fan-out");
         assert!(matches!(repository::claim(&graph, &key, "assignment.published", &a, &m, &m, "2026-11-21", 20, 3).await?, Claim::Fresh));
         let n = Notice { kind: Kind::Assignment, reference: "A-9".into(), class_id: a.clone(), student_ids: None };
-        fan_out(state.clone(), key.clone(), n, found, false).await;
+        fan_out(state.clone(), "TENANT-002".into(), key.clone(), n, found, false).await;
         {
             let calls = calls.lock().unwrap();
             assert_eq!(calls.len(), 1, "{calls:?}");
             assert_eq!(calls[0].0, "/api/push/v1/send");
-            assert_eq!(calls[0].1, json!({"recipientId":format!("student:{}", u(1)),"title":"New assignment","body":"You have a new assignment.","url":"/lessons?assignment=A-9"}));
+            assert_eq!(calls[0].1, json!({"recipientId":format!("student:{}", u(1)),"title":"New assignment","body":"You have a new assignment.","url":"/lessons?assignment=A-9","tenantId":"TENANT-002"}));
         }
         let mut rows = graph.execute(query("MATCH(p:StudentPush {key:$key}) RETURN p.status AS status,p.pushed AS pushed,p.skipped AS skipped").param("key", key)).await?;
         let row = rows.next().await?.ok_or("claim missing")?;

@@ -83,6 +83,23 @@ pub async fn by_id(graph: &Graph, tenant: &str) -> Result<Option<Value>, Failure
     one(graph, query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) {VIEW}")).param("tenant", tenant)).await
 }
 
+/// One page of tenants ordered by id, after `after`; the extra row tells whether another page follows.
+pub async fn page(graph: &Graph, after: Option<&str>, limit: i64) -> Result<(Vec<Value>, Option<String>), Failure> {
+    let q = format!("MATCH (t:Tenant) WHERE $after IS NULL OR t.tenant_id > $after WITH t ORDER BY t.tenant_id LIMIT $take {VIEW} ORDER BY tenant_id");
+    let mut rows = graph
+        .execute(query(&q).param("after", after.map(str::to_owned)).param("take", limit + 1))
+        .await
+        .map_err(unavailable)?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().await.map_err(unavailable)? {
+        items.push(view(&row)?);
+    }
+    let more = items.len() as i64 > limit;
+    items.truncate(limit as usize);
+    let next = more.then(|| items.last().and_then(|t| t["tenantId"].as_str()).map(str::to_owned)).flatten();
+    Ok((items, next))
+}
+
 pub async fn by_host(graph: &Graph, host: &str) -> Result<Option<Value>, Failure> {
     let q = format!("MATCH (:TenantHost {{host:$host}})<-[:SERVES_HOST]-(t:Tenant) {VIEW}");
     one(graph, query(&q).param("host", host)).await

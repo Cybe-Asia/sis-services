@@ -41,6 +41,7 @@ mod academic_teachers;
 mod authorization;
 mod config;
 mod billing_owner;
+mod bulk_import;
 mod enrollment_handover;
 mod enrolment_history;
 mod database;
@@ -179,6 +180,7 @@ async fn main() {
     academic_nomenclature::init(&graph).await.expect("failed to initialize school nomenclature constraints");
     enrolment_history::init(&graph).await.expect("failed to initialize enrolment history constraints");
     student_biodata::init(&graph).await.expect("failed to initialize student biodata constraints");
+    bulk_import::init(&graph).await.expect("failed to initialize the bulk import constraint");
     school_articles::repository::init(&graph).await.expect("failed to initialize school article indexes");
     school_broadcasts::repository::init(&graph).await.expect("failed to initialize the school broadcast constraint");
     student_push::repository::init(&graph).await.expect("failed to initialize the student push constraint");
@@ -212,6 +214,7 @@ async fn main() {
         .merge(tenant_registry::router())
         .merge(school_rooms::router())
         .merge(student_biodata::router())
+        .merge(bulk_import::router())
         .merge(academic_teachers::router())
         .merge(academic_staffing::router())
         .merge(academic_nomenclature::router())

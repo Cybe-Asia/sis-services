@@ -72,6 +72,30 @@ async fn get_by_host(
     repository::by_host(&state.graph, &host).await?.map(Json).ok_or_else(not_found)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageQuery {
+    limit: Option<i64>,
+    cursor: Option<String>,
+}
+
+/// Platform Console list: tenants by id, `limit` 1–100 (default 25), `cursor` = the last id of the previous page.
+async fn list_tenants(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    q: Result<Query<PageQuery>, QueryRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    let Query(q) = q.map_err(|_| invalid())?;
+    let limit = q.limit.unwrap_or(25);
+    let cursor = q.cursor.filter(|c| !c.is_empty());
+    if !(1..=100).contains(&limit) || cursor.as_deref().is_some_and(|c| !registry_id(c)) {
+        return Err(invalid());
+    }
+    let (items, next) = repository::page(&state.graph, cursor.as_deref(), limit).await?;
+    Ok(Json(json!({"items": items, "nextCursor": next})))
+}
+
 async fn put_tenant(
     State(state): State<AppState>,
     h: HeaderMap,
@@ -112,7 +136,7 @@ async fn put_school(
     found(&state, &tenant).await
 }
 
-async fn staff(state: &AppState, h: &HeaderMap) -> Result<crate::handlers::auth_helper::AdminActor, Failure> {
+pub(crate) async fn staff(state: &AppState, h: &HeaderMap) -> Result<crate::handlers::auth_helper::AdminActor, Failure> {
     crate::handlers::auth_helper::require_staff(state, h)
         .await
         .map_err(|(status, _)| refuse(status, if status == StatusCode::UNAUTHORIZED { "UNAUTHORIZED" } else { "DEPENDENCY_UNAVAILABLE" }, json!({})))
@@ -140,6 +164,7 @@ async fn put_profile(
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/sis-service/platform/tenants", get(list_tenants))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))

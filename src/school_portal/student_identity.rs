@@ -11,6 +11,8 @@ const MAX_RESPONSE: usize = 4096;
 struct SignedStudent {
     id: String,
     version: Option<i64>,
+    /// `tenantId` claim, when Auth signs one (ADR 0029 T2).
+    tenant: Option<String>,
 }
 
 fn signed(token: &str, secret: &str) -> Result<SignedStudent, Failure> {
@@ -46,9 +48,20 @@ fn signed(token: &str, secret: &str) -> Result<SignedStudent, Failure> {
                 .ok_or_else(|| failure(StatusCode::UNAUTHORIZED))?,
         ),
     };
+    let tenant = match claims.get("tenantId") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|t| identifier(t))
+                .ok_or_else(|| failure(StatusCode::UNAUTHORIZED))?
+                .to_owned(),
+        ),
+    };
     Ok(SignedStudent {
         id: id.into(),
         version,
+        tenant,
     })
 }
 
@@ -68,17 +81,20 @@ fn endpoint(raw: &str) -> Result<reqwest::Url, Failure> {
     Ok(url)
 }
 
+/// Unknown fields are ignored: Auth adds fields (the tenant, ADR 0029) before SIS reads them.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Session {
     active: bool,
     user_id: String,
     role: String,
     managed: bool,
     credential_version: Option<i64>,
+    tenant_id: Option<String>,
 }
 
-fn current(claims: &SignedStudent, bytes: &[u8]) -> Result<(), Failure> {
+/// The tenant Auth names for the session, if any; it must agree with the token's own claim.
+fn current(claims: &SignedStudent, bytes: &[u8]) -> Result<Option<String>, Failure> {
     // The field is required even for legacy accounts, where Auth sends explicit null.
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
@@ -99,7 +115,13 @@ fn current(claims: &SignedStudent, bytes: &[u8]) -> Result<(), Failure> {
     if !valid {
         return Err(failure(StatusCode::UNAUTHORIZED));
     }
-    Ok(())
+    if session.tenant_id.as_deref().is_some_and(|t| !identifier(t)) {
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    match (&session.tenant_id, &claims.tenant) {
+        (Some(live), Some(signed)) if live != signed => Err(failure(StatusCode::UNAUTHORIZED)),
+        (live, signed) => Ok(live.clone().or_else(|| signed.clone())),
+    }
 }
 
 async fn verify(
@@ -107,7 +129,7 @@ async fn verify(
     claims: SignedStudent,
     url: reqwest::Url,
     client: reqwest::Client,
-) -> Result<String, Failure> {
+) -> Result<(String, Option<String>), Failure> {
     let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE);
     let mut response = client
         .post(url)
@@ -128,14 +150,34 @@ async fn verify(
         }
         bytes.extend_from_slice(&chunk);
     }
-    current(&claims, &bytes)?;
-    Ok(claims.id)
+    let tenant = current(&claims, &bytes)?;
+    Ok((claims.id, tenant))
 }
 
 pub(crate) async fn actor(
     config: &crate::config::config::AppConfig,
     headers: &HeaderMap,
 ) -> Result<String, Failure> {
+    session(config, headers).await.map(|(id, _)| id)
+}
+
+/// The Student, on a route scoped to `tenant`: a tenant Auth names for the session must be that one.
+pub(crate) async fn actor_in(
+    config: &crate::config::config::AppConfig,
+    headers: &HeaderMap,
+    tenant: &str,
+) -> Result<String, Failure> {
+    let (id, named) = session(config, headers).await?;
+    if named.is_some_and(|named| named != tenant) {
+        return Err(failure(StatusCode::FORBIDDEN));
+    }
+    Ok(id)
+}
+
+async fn session(
+    config: &crate::config::config::AppConfig,
+    headers: &HeaderMap,
+) -> Result<(String, Option<String>), Failure> {
     let token = bearer(headers)?;
     let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE);
     let claims = signed(token, &config.jwt_secret)?;

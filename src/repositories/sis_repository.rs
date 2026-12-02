@@ -46,27 +46,30 @@ pub struct CreateSectionInput {
     pub tenant_id: Option<String>,
 }
 
+impl CreateSectionInput {
+    /// The field rules of a new class; bulk import checks rows with the same rule.
+    pub fn valid(&self) -> bool {
+        !(self.school_id.trim().is_empty()
+            || self.name.trim().is_empty()
+            || self.year_group.trim().is_empty()
+            || self.academic_year.trim().is_empty()
+            || self.school_id.len() > 128
+            || self.name.len() > 200
+            || self.year_group.len() > 128
+            || self.academic_year.len() > 128
+            || self
+                .tenant_id
+                .as_ref()
+                .is_some_and(|t| t.trim().is_empty() || t.len() > 128))
+    }
+}
+
 pub async fn create_section(
     graph: &Graph,
     actor: &AdminActor,
     input: &CreateSectionInput,
 ) -> Result<Section, RepositoryError> {
-    if input.school_id.trim().is_empty()
-        || input.name.trim().is_empty()
-        || input.year_group.trim().is_empty()
-        || input.academic_year.trim().is_empty()
-    {
-        return Err(invalid());
-    }
-    if input.school_id.len() > 128
-        || input.name.len() > 200
-        || input.year_group.len() > 128
-        || input.academic_year.len() > 128
-        || input
-            .tenant_id
-            .as_ref()
-            .map_or(false, |t| t.trim().is_empty() || t.len() > 128)
-    {
+    if !input.valid() {
         return Err(invalid());
     }
     let section_id = format!("SEC-{}", Uuid::new_v4());
@@ -1093,4 +1096,95 @@ fn parse_dt(val: Option<String>) -> chrono::DateTime<chrono::Utc> {
     val.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .map(|d| d.with_timezone(&chrono::Utc))
         .unwrap_or_else(chrono::Utc::now)
+}
+
+/// The schools of `tenant` an Owner or school administrator manages, with the tenant's registry status
+/// (bulk import, ADR 0029 T6). `None` for an unknown tenant or a caller with no school there.
+pub async fn administered_schools(
+    graph: &Graph,
+    actor: &AdminActor,
+    tenant: &str,
+) -> Result<Option<(String, Vec<String>)>, RepositoryError> {
+    let q = admin_boundary::parameters(query(&format!(
+        "{} WITH a MATCH (t:Tenant {{tenant_id:$tenant}})<-[:BELONGS_TO_TENANT]-(school:School {{tenant_id:$tenant}}) \
+         WHERE coalesce(school.school_id,'')<>'' AND NOT EXISTS {{MATCH(other:School {{school_id:school.school_id}}) WHERE other<>school}} \
+         AND (('owner' IN coalesce(a.roles,[]) AND {}) OR (school.school_id IN coalesce(a.schoolIds,[]) AND school.tenant_id IN coalesce(a.tenantIds,[]))) \
+         WITH t, school ORDER BY school.school_id RETURN t.status AS status, collect(school.school_id) AS schools",
+        admin_boundary::ACTOR,
+        crate::tenancy::unscoped_in!("a", "school.tenant_id"),
+    )), actor)
+    .param("tenant", tenant);
+    let mut rows = graph.execute(q).await.map_err(|e| RepositoryError::DbError(e.to_string()))?;
+    let Some(row) = rows.next().await.map_err(|e| RepositoryError::DbError(e.to_string()))? else {
+        return Ok(None);
+    };
+    Ok(Some((row.get("status").unwrap_or_default(), row.get("schools").unwrap_or_default())))
+}
+
+/// A Student who joins without an admission (bulk import): biodata already checked by the biodata rules.
+pub struct ImportedStudent<'a> {
+    pub tenant_id: &'a str,
+    pub school_id: &'a str,
+    pub class_id: &'a str,
+    pub full_name: &'a str,
+    pub date_of_birth: &'a str,
+    pub gender: Option<&'a str>,
+    pub nisn: Option<&'a str>,
+    pub birth_place: Option<&'a str>,
+    pub import_id: &'a str,
+}
+
+/// Creates the Student with an active enrolment in an active class, as the admission handover does
+/// (`STU-` permanent id, school-year number, enrolment history), under the class's enrolment authority.
+/// The import record (`SisImport`, `import_id` on both nodes) is its audit. Answers (student id, enrolled
+/// student id); a closed class or a NISN in use writes nothing (`CLASS_NOT_OPEN`, `NISN_IN_USE`).
+pub async fn import_student(
+    graph: &Graph,
+    actor: &AdminActor,
+    s: &ImportedStudent<'_>,
+) -> Result<(String, String), RepositoryError> {
+    let student = format!("STUDENT-{}", Uuid::new_v4());
+    let permanent = format!("STU-{}", Uuid::new_v4());
+    let number = format!(
+        "{}{}-{}",
+        s.school_id.trim_start_matches("SCH-"),
+        Utc::now().format("%Y"),
+        &Uuid::new_v4().simple().to_string()[..12]
+    );
+    let q = query(&format!(
+        "MATCH (sec:Section {{section_id:$class}}) \
+         WITH sec, sec.status='active' AND sec.school_id=$in_school AND sec.tenant_id=$in_tenant AS open \
+         OPTIONAL MATCH (other:Student) WHERE $nisn IS NOT NULL AND other.nisn=$nisn \
+         WITH sec, open, count(other)=0 AS free \
+         FOREACH (_new IN CASE WHEN open AND free THEN [1] ELSE [] END | \
+           CREATE (s:Student {{studentId:$student,fullName:$name,dateOfBirth:$birth,gender:$gender,nisn:$nisn,birthPlace:$place, \
+             applicantStatus:'imported',import_id:$import,createdAt:datetime(),updatedAt:datetime()}}) \
+           CREATE (e:EnrolledStudent {{student_id:$permanent,student_number:$number,applicant_student_id:$student, \
+             school_id:sec.school_id,tenant_id:sec.tenant_id,year_group:sec.year_group,academic_year:sec.academic_year, \
+             status:'active',enrolment_date:toString(date()),import_id:$import,created_at:datetime(),updated_at:datetime(),version:1}}) \
+           CREATE (s)-[:ENROLLED_AS]->(e) CREATE (e)-[:ENROLLED_IN {{assigned_at:datetime()}}]->(sec) \
+           {}) \
+         RETURN open, free",
+        crate::enrolment_history::record("import")
+    ))
+    .param("class", s.class_id)
+    .param("in_school", s.school_id)
+    .param("in_tenant", s.tenant_id)
+    .param("nisn", s.nisn.map(str::to_owned))
+    .param("student", student.clone())
+    .param("name", s.full_name)
+    .param("birth", s.date_of_birth)
+    .param("gender", s.gender.map(str::to_owned))
+    .param("place", s.birth_place.map(str::to_owned))
+    .param("import", s.import_id)
+    .param("permanent", permanent.clone())
+    .param("number", number);
+    let rows = execute(graph, actor, &[ENROLMENT_MANAGE], Resource::Section(s.class_id), q, None, None).await?;
+    let row = rows.into_iter().next().ok_or_else(admin_boundary::forbidden)?;
+    let flag = |k: &str| row.get::<bool>(k).unwrap_or(false);
+    match (flag("open"), flag("free")) {
+        (false, _) => Err(RepositoryError::DbError("CLASS_NOT_OPEN".into())),
+        (_, false) => Err(RepositoryError::DbError("NISN_IN_USE".into())),
+        _ => Ok((student, permanent)),
+    }
 }

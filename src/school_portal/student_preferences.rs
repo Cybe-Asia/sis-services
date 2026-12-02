@@ -119,7 +119,7 @@ pub(super) async fn read(
     if !identifier(&scope.school_id) || !identifier(&scope.tenant_id) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
-    let principal = super::student_identity::actor(&s.config, &h).await?;
+    let principal = super::student_identity::actor_in(&s.config, &h, &scope.tenant_id).await?;
     load(&s.graph, &principal, &scope)
         .await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
@@ -136,7 +136,7 @@ pub(super) async fn write(
     if !identifier(&scope.school_id) || !identifier(&scope.tenant_id) || !input.valid() {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
-    let principal = super::student_identity::actor(&s.config, &h).await?;
+    let principal = super::student_identity::actor_in(&s.config, &h, &scope.tenant_id).await?;
     if load(&s.graph, &principal, &scope)
         .await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?

@@ -31,7 +31,7 @@ pub async fn actor(
             }
             m.staff_member_id
         }
-        "student" => crate::school_portal::student_identity::actor(config, h).await?,
+        "student" => crate::school_portal::student_identity::actor_in(config, h, &s.tenant_id).await?,
         "parent" => {
             #[derive(Deserialize)]
             struct Claims {

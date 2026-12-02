@@ -48,6 +48,13 @@ ingress.
 Errors are `{"error":{"code":"…"}}`. Invalid ids, bodies or unknown fields answer `400 INVALID_INPUT`. Every write
 answers the tenant as read below.
 
+### `GET /api/v1/sis-service/platform/tenants?limit=25&cursor=`
+
+For the Platform Console list (platform token only; the read token answers `401`). Tenants ordered by `tenantId`,
+`limit` 1–100 (default 25), `cursor` = the previous page's `nextCursor` (the last `tenantId` of that page).
+`{"items": [tenant as in the read API, with its schools], "nextCursor": "TENANT-025" | null}`. A bad `limit` or
+`cursor` answers `400 INVALID_INPUT`.
+
 ### `PUT /api/v1/sis-service/platform/tenants/{tenantId}`
 
 Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields (`expectedVersion` = the current
@@ -124,6 +131,20 @@ Callers check `status` themselves (only `trial` and `active` serve requests) and
   reads empty lists as "every school": a session with no school is refused.
 - Support access (Auth T3) shows only in Auth membership and introspection. SIS routes that read the caller's
   `StaffMember` node directly do not see it, so an operator on support access is refused there (fails closed).
+
+### Batch 3 (2026-12-02)
+
+- Auth answers: the Student session answer (`/api/v1/auth-service/student/session`) and every token SIS reads ignore
+  fields they do not know, so Auth can add the tenant first. When Auth names a tenant (`tenantId` in the session
+  answer or as a Student token claim) it must be a registry id, the two must agree (`401` otherwise), and on a route
+  scoped to a tenant (Learning owner routes, extracurricular, Student preferences, Student push devices) it must be
+  that tenant (`403`). Staff membership and introspection answers already carried `tenantIds` and stay as they are.
+- `POST /api/leads/v1/internal/shop/parent-notices` takes an optional `tenantId`; when given, only an enrolment of
+  that tenant counts, so another tenant's student has nobody to tell (`{"studentId":"","recipients":[]}`).
+- Every send to notification-services names the tenant (`docs/TENANT_SENDERS.md` there): safety report emails and
+  safety camera WhatsApp alerts send `tenantId` and `schoolId` of the report or event; pushes (school broadcasts,
+  school articles, Student push) send `tenantId` of the school.
+- Bulk import for the tenant's Admin: `docs/BULK_IMPORT.md`.
 
 ## Tests
 

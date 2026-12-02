@@ -181,7 +181,7 @@ async fn created(s: &AppState, q: GraphQuery) -> Result<Json<Value>, Failure> {
 
 /// The class's homeroom and the school's Owners, by email: staff records hold no phone number.
 fn recipients_query(id: &str) -> GraphQuery {
-    query(concat!("MATCH(r:SafetyReport {id:$id}) MATCH(sec:Section {section_id:r.section_id,school_id:r.school_id,tenant_id:r.tenant_id}) OPTIONAL MATCH(h:StaffMember {id:sec.homeroom_staff_member_id,membershipStatus:'ACTIVE'}) OPTIONAL MATCH(o:StaffMember {membershipStatus:'ACTIVE'}) WHERE 'owner' IN coalesce(o.roles,[]) AND ((", crate::tenancy::unscoped_in!("o", "r.tenant_id"), ") OR (r.school_id IN coalesce(o.schoolIds,[]) AND r.tenant_id IN coalesce(o.tenantIds,[]))) WITH r,sec,collect(DISTINCT toLower(coalesce(h.primaryEmail,h.email)))+collect(DISTINCT toLower(coalesce(o.primaryEmail,o.email))) AS emails RETURN r.public_id AS ref,coalesce(sec.name,'') AS class,r.place AS place,r.happened_on AS day,r.reporter_kind AS kind,[e IN emails WHERE e CONTAINS '@'] AS emails"))
+    query(concat!("MATCH(r:SafetyReport {id:$id}) MATCH(sec:Section {section_id:r.section_id,school_id:r.school_id,tenant_id:r.tenant_id}) OPTIONAL MATCH(h:StaffMember {id:sec.homeroom_staff_member_id,membershipStatus:'ACTIVE'}) OPTIONAL MATCH(o:StaffMember {membershipStatus:'ACTIVE'}) WHERE 'owner' IN coalesce(o.roles,[]) AND ((", crate::tenancy::unscoped_in!("o", "r.tenant_id"), ") OR (r.school_id IN coalesce(o.schoolIds,[]) AND r.tenant_id IN coalesce(o.tenantIds,[]))) WITH r,sec,collect(DISTINCT toLower(coalesce(h.primaryEmail,h.email)))+collect(DISTINCT toLower(coalesce(o.primaryEmail,o.email))) AS emails RETURN r.public_id AS ref,coalesce(sec.name,'') AS class,r.place AS place,r.happened_on AS day,r.reporter_kind AS kind,r.tenant_id AS tenant,r.school_id AS school,[e IN emails WHERE e CONTAINS '@'] AS emails"))
         .param("id", id)
 }
 fn place_label(place: &str) -> &'static str {
@@ -215,7 +215,7 @@ async fn notify_staff(s: &AppState, id: &str) {
     emails.dedup();
     let (subject, body) = report_email(&text("class"), &text("place"), &text("day"), &text("kind"), s.config.safety_alert_link.as_deref());
     for email in emails {
-        let payload = json!({"idempotencyKey": format!("safety-report-{}-{email}", text("ref")), "email": email, "subject": subject, "body": body});
+        let payload = json!({"idempotencyKey": format!("safety-report-{}-{email}", text("ref")), "tenantId": text("tenant"), "schoolId": text("school"), "email": email, "subject": subject, "body": body});
         let ok = s.http_client.post(format!("{}/api/email/v1/send", origin.trim_end_matches('/')))
             .header("X-Internal-Token", token).json(&payload)
             .timeout(std::time::Duration::from_secs(10)).send().await
@@ -437,7 +437,7 @@ async fn alert(s: &AppState, e: &CameraEvent, phones: &[String]) -> usize {
     let text = e.message(s.config.safety_alert_link.as_deref());
     let mut sent = 0;
     for phone in phones.iter().filter(|p| p.len() >= 8 && p.bytes().all(|b| b.is_ascii_digit())) {
-        let payload = json!({"idempotencyKey": format!("safety-{}-{phone}", e.id), "to": phone, "body": text});
+        let payload = json!({"idempotencyKey": format!("safety-{}-{phone}", e.id), "tenantId": e.tenant_id, "schoolId": e.school_id, "to": phone, "body": text});
         let ok = s.http_client.post(format!("{}/api/whatsapp/v1/send", origin.trim_end_matches('/')))
             .header("X-Internal-Token", token).json(&payload)
             .timeout(std::time::Duration::from_secs(5)).send().await

@@ -65,7 +65,7 @@ async fn actor(
             }
             if claims.role == "student" {
                 return Ok(Actor {
-                    id: crate::school_portal::student_identity::actor(config, headers).await?,
+                    id: crate::school_portal::student_identity::actor_in(config, headers, &scope.tenant_id).await?,
                     role: claims.role,
                 });
             }

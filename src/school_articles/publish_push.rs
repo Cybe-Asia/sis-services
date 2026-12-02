@@ -61,7 +61,7 @@ pub(crate) async fn announce(s: AppState, article: Article) {
     }
     let wanted: Vec<Recipient> = everyone.into_iter().filter(|r| r.notify).collect();
     let (pushed, failed) =
-        match school_broadcasts::deliver(&s, &wanted, |r| push_payload(r, &article)).await {
+        match school_broadcasts::deliver(&s, &article.tenant_id, &wanted, |r| push_payload(r, &article)).await {
             Some(outcome) => outcome,
             None => {
                 tracing::warn!(

@@ -277,6 +277,9 @@ pub(super) struct ParentNotice {
     /// The Shop's event key; each parent gets one note per key, so a retry writes nothing new.
     key: String,
     school_id: String,
+    /// Optional (ADR 0029 T2): when named, only an enrolment of this tenant counts, so another tenant's
+    /// student is nobody to tell.
+    tenant_id: Option<String>,
     /// The enrolled student id, as payment-services and the Shop know the child.
     student_id: String,
     title: String,
@@ -299,6 +302,7 @@ impl ParentNotice {
             (1..=max).contains(&n) && !t.chars().any(|c| c.is_control() && c != '\n')
         };
         key && identifier(&self.school_id)
+            && self.tenant_id.as_deref().is_none_or(identifier)
             && identifier(&self.student_id)
             && text(&self.title, MAX_TITLE)
             && text(&self.body, MAX_BODY)
@@ -311,7 +315,7 @@ impl ParentNotice {
 pub(super) async fn tell_parents(graph: &Graph, n: &ParentNotice) -> Result<Value, Error> {
     let q = query(&format!(
         "MATCH(s:Student)-[:ENROLLED_AS]->(e:EnrolledStudent {{student_id:$student,school_id:$school}}) \
-         WHERE e.status='active' \
+         WHERE e.status='active' AND ($tenant IS NULL OR e.tenant_id=$tenant) \
          WITH s,head(collect(e)) AS e \
          CALL {{ WITH s,e MATCH(u:User)-[:HAS_APPLICATION]->(l:Lead)-[:HAS_STUDENT]->(s) WHERE {PARENT_ELIGIBLE} \
            WITH s,e,u,l ORDER BY l.lead_id WITH s,e,u,head(collect(l)) AS lead \
@@ -324,6 +328,7 @@ pub(super) async fn tell_parents(graph: &Graph, n: &ParentNotice) -> Result<Valu
     ))
     .param("student", n.student_id.clone())
     .param("school", n.school_id.clone())
+    .param("tenant", n.tenant_id.clone())
     .param("key", n.key.clone())
     .param("title", n.title.trim())
     .param("body", n.body.trim());
@@ -546,6 +551,7 @@ mod tests {
         let notice = |key: &str, school: &str| ParentNotice {
             key: key.into(),
             school_id: school.into(),
+            tenant_id: None,
             student_id: "ENR-1".into(),
             title: "Permintaan isi saldo".into(),
             body: "{child} meminta isi saldo Rp 20.000.".into(),
@@ -562,6 +568,12 @@ mod tests {
                 .unwrap(),
             json!({"studentId": "", "recipients": []})
         );
+        // A named tenant must be the enrolment's: another tenant's call reaches nobody and writes nothing.
+        let named = |tenant: &str| ParentNotice { tenant_id: Some(tenant.into()), ..notice("top-up-requested:ENR-1:2", "school") };
+        assert_eq!(tell_parents(&g, &named("TENANT-OTHER")).await.unwrap(), json!({"studentId": "", "recipients": []}));
+        assert_eq!(tell_parents(&g, &notice("top-up-requested:ENR-1:1", "school")).await.unwrap(), told);
+        let same = ParentNotice { tenant_id: Some("tenant".into()), ..notice("top-up-requested:ENR-1:1", "school") };
+        assert_eq!(tell_parents(&g, &same).await.unwrap(), told);
         let mut notes = g
             .execute(query("MATCH(u:User)-[:HAS_APPLICATION]->(:Lead)-[:HAS_MESSAGE]->(m:Message {category:'shop'}) \
                 RETURN u.id AS parent,m.body AS body,m.message_id STARTS WITH 'MSG-' AS id ORDER BY parent"))
@@ -605,6 +617,7 @@ mod tests {
         let notice = |key: &str, title: &str| ParentNotice {
             key: key.into(),
             school_id: "school".into(),
+            tenant_id: None,
             student_id: "ENR-1".into(),
             title: title.into(),
             body: "{child}".into(),
@@ -614,5 +627,13 @@ mod tests {
         assert!(!notice(&"k".repeat(257), "Pesanan").valid());
         assert!(!notice("k", " ").valid());
         assert!(!notice("k", &"t".repeat(101)).valid());
+        assert!(ParentNotice { tenant_id: Some("TENANT-002".into()), ..notice("k", "Pesanan") }.valid());
+        assert!(!ParentNotice { tenant_id: Some("bad tenant".into()), ..notice("k", "Pesanan") }.valid());
+        // shop-services may send the tenant now; unknown fields are still refused.
+        let body = json!({"key":"k","schoolId":"school","tenantId":"TENANT-002","studentId":"ENR-1","title":"t","body":"b"});
+        assert!(serde_json::from_value::<ParentNotice>(body.clone()).is_ok());
+        let mut extra = body;
+        extra["other"] = json!(1);
+        assert!(serde_json::from_value::<ParentNotice>(extra).is_err());
     }
 }

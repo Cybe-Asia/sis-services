@@ -76,6 +76,8 @@ fn only_signed_full_student_credentials_are_accepted() {
         ("credentialVersion", Value::Null),
         ("credentialVersion", json!(1.5)),
         ("aud", json!("learning-api")),
+        ("tenantId", json!("not a tenant")),
+        ("tenantId", json!(7)),
     ] {
         let mut invalid = original.clone();
         invalid[key] = value;
@@ -84,6 +86,11 @@ fn only_signed_full_student_credentials_are_accepted() {
             "reject {key}"
         );
     }
+    // Claims Auth adds later are ignored; a tenant claim is read.
+    let mut extended = original.clone();
+    extended["somethingNew"] = json!(true);
+    extended["tenantId"] = json!("TENANT-002");
+    assert_eq!(signed(&token(&extended), SYNTHETIC_KEY).unwrap().tenant.as_deref(), Some("TENANT-002"));
     let mut missing = original.clone();
     missing.as_object_mut().unwrap().remove("exp");
     assert!(signed(&token(&missing), SYNTHETIC_KEY).is_err());
@@ -106,10 +113,12 @@ fn exact_live_subject_role_and_credential_version_required() {
     let managed = SignedStudent {
         id: "synthetic-student".into(),
         version: Some(1),
+        tenant: None,
     };
     let legacy = SignedStudent {
         id: "synthetic-student".into(),
         version: None,
+        tenant: None,
     };
     let check = |signed: &SignedStudent, value: Value| {
         current(signed, &serde_json::to_vec(&value).unwrap())
@@ -132,7 +141,7 @@ fn exact_live_subject_role_and_credential_version_required() {
         ("userId", json!("another-student")),
         ("role", json!("teacher")),
         ("managed", json!("true")),
-        ("extra", json!(true)),
+        ("tenantId", json!("not a tenant")),
     ] {
         let mut invalid = dto(true, Some(1));
         invalid[key] = value;
@@ -143,6 +152,17 @@ fn exact_live_subject_role_and_credential_version_required() {
         missing.as_object_mut().unwrap().remove(key);
         assert!(check(&managed, missing).is_err(), "missing {key}");
     }
+    // Fields Auth adds later are ignored; a tenant it names must agree with the token's claim.
+    let mut extra = dto(true, Some(1));
+    extra["extra"] = json!(true);
+    assert_eq!(check(&managed, extra).unwrap(), None);
+    let mut named = dto(true, Some(1));
+    named["tenantId"] = json!("TENANT-002");
+    assert_eq!(check(&managed, named.clone()).unwrap().as_deref(), Some("TENANT-002"));
+    let with_tenant = |tenant: &str| SignedStudent { id: "synthetic-student".into(), version: Some(1), tenant: Some(tenant.into()) };
+    assert!(check(&with_tenant("TENANT-002"), named.clone()).is_ok());
+    assert_eq!(check(&with_tenant("TENANT-001"), named).unwrap_err().0, StatusCode::UNAUTHORIZED);
+    assert_eq!(check(&with_tenant("TENANT-001"), dto(true, Some(1))).unwrap().as_deref(), Some("TENANT-001"));
     assert!(current(&managed, b"not json").is_err());
     assert!(check(&managed, json!({"data":dto(true,Some(1))})).is_err());
 }
