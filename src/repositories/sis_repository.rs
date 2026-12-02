@@ -1134,56 +1134,56 @@ pub struct ImportedStudent<'a> {
     pub import_id: &'a str,
 }
 
-/// Creates the Student with an active enrolment in an active class, as the admission handover does
-/// (`STU-` permanent id, school-year number, enrolment history), under the class's enrolment authority.
-/// The import record (`SisImport`, `import_id` on both nodes) is its audit. Answers (student id, enrolled
-/// student id); a closed class or a NISN in use writes nothing (`CLASS_NOT_OPEN`, `NISN_IN_USE`).
+/// Creates the Student and enrols it in an active class through the admission handover's own enrolment
+/// (`enrollment_handover::enrolment`: ids, number, enrolment history, `SISEnrollmentAudit` kind `bulk_import`),
+/// under the class's enrolment authority. Answers (student id, enrolled student id); a closed class or a NISN in
+/// use writes nothing (`CLASS_NOT_OPEN`, `NISN_IN_USE`).
 pub async fn import_student(
     graph: &Graph,
     actor: &AdminActor,
     s: &ImportedStudent<'_>,
 ) -> Result<(String, String), RepositoryError> {
+    let db = |e: neo4rs::Error| RepositoryError::DbError(e.to_string());
+    let closed = || RepositoryError::DbError("CLASS_NOT_OPEN".into());
+    // The year group and academic year decide the enrolment's years; the write checks they are unchanged.
+    let mut found = graph
+        .execute(query("MATCH (sec:Section {section_id:$class}) RETURN sec.year_group AS year, sec.academic_year AS academic").param("class", s.class_id))
+        .await
+        .map_err(db)?;
+    let row = found.next().await.map_err(db)?.ok_or_else(closed)?;
+    let (year, academic): (String, String) = (row.get("year").map_err(|_| closed())?, row.get("academic").map_err(|_| closed())?);
     let student = format!("STUDENT-{}", Uuid::new_v4());
-    let permanent = format!("STU-{}", Uuid::new_v4());
-    let number = format!(
-        "{}{}-{}",
-        s.school_id.trim_start_matches("SCH-"),
-        Utc::now().format("%Y"),
-        &Uuid::new_v4().simple().to_string()[..12]
-    );
     let q = query(&format!(
         "MATCH (sec:Section {{section_id:$class}}) \
-         WITH sec, sec.status='active' AND sec.school_id=$in_school AND sec.tenant_id=$in_tenant AS open \
+         WITH sec, sec.status='active' AND sec.school_id=$in_school AND sec.tenant_id=$in_tenant \
+           AND sec.year_group=$year AND sec.academic_year=$academic AS open \
          OPTIONAL MATCH (other:Student) WHERE $nisn IS NOT NULL AND other.nisn=$nisn \
          WITH sec, open, count(other)=0 AS free \
          FOREACH (_new IN CASE WHEN open AND free THEN [1] ELSE [] END | \
            CREATE (s:Student {{studentId:$student,fullName:$name,dateOfBirth:$birth,gender:$gender,nisn:$nisn,birthPlace:$place, \
              applicantStatus:'imported',import_id:$import,createdAt:datetime(),updatedAt:datetime()}}) \
-           CREATE (e:EnrolledStudent {{student_id:$permanent,student_number:$number,applicant_student_id:$student, \
-             school_id:sec.school_id,tenant_id:sec.tenant_id,year_group:sec.year_group,academic_year:sec.academic_year, \
-             status:'active',enrolment_date:toString(date()),import_id:$import,created_at:datetime(),updated_at:datetime(),version:1}}) \
-           CREATE (s)-[:ENROLLED_AS]->(e) CREATE (e)-[:ENROLLED_IN {{assigned_at:datetime()}}]->(sec) \
-           {}) \
+           {} \
+           SET e.import_id=$import, audit.import_id=$import) \
          RETURN open, free",
-        crate::enrolment_history::record("import")
+        crate::enrollment_handover::enrolment::create("import", "bulk_import")
     ))
     .param("class", s.class_id)
     .param("in_school", s.school_id)
     .param("in_tenant", s.tenant_id)
+    .param("academic", academic.as_str())
     .param("nisn", s.nisn.map(str::to_owned))
     .param("student", student.clone())
     .param("name", s.full_name)
     .param("birth", s.date_of_birth)
     .param("gender", s.gender.map(str::to_owned))
     .param("place", s.birth_place.map(str::to_owned))
-    .param("import", s.import_id)
-    .param("permanent", permanent.clone())
-    .param("number", number);
+    .param("import", s.import_id);
+    let (q, permanent) = crate::enrollment_handover::enrolment::parameters(q, s.school_id, &year, &academic);
     let rows = execute(graph, actor, &[ENROLMENT_MANAGE], Resource::Section(s.class_id), q, None, None).await?;
     let row = rows.into_iter().next().ok_or_else(admin_boundary::forbidden)?;
     let flag = |k: &str| row.get::<bool>(k).unwrap_or(false);
     match (flag("open"), flag("free")) {
-        (false, _) => Err(RepositoryError::DbError("CLASS_NOT_OPEN".into())),
+        (false, _) => Err(closed()),
         (_, false) => Err(RepositoryError::DbError("NISN_IN_USE".into())),
         _ => Ok((student, permanent)),
     }

@@ -12,7 +12,6 @@ pub const MAX_ROWS: usize = 500;
 pub enum Kind {
     Students,
     Guardians,
-    Staff,
     Classes,
 }
 
@@ -21,7 +20,6 @@ impl Kind {
         Some(match v {
             "students" => Self::Students,
             "guardians" => Self::Guardians,
-            "staff" => Self::Staff,
             "classes" => Self::Classes,
             _ => return None,
         })
@@ -30,7 +28,6 @@ impl Kind {
         match self {
             Self::Students => "students",
             Self::Guardians => "guardians",
-            Self::Staff => "staff",
             Self::Classes => "classes",
         }
     }
@@ -46,7 +43,6 @@ impl Kind {
                 &["fullName", "relationship", "phonePrimary"],
                 &["studentId", "studentNisn", "phoneSecondary", "email"],
             ),
-            Self::Staff => (&["schoolId", "email", "fullName", "role"], &[]),
         }
     }
 }
@@ -164,8 +160,6 @@ pub fn guardian(row: &Row) -> GuardianInput {
     }
 }
 
-pub const STAFF_ROLES: [&str; 3] = ["teacher", "school_admin", "staff"];
-
 /// Field checks of one row, without the graph. Each failed column is reported once.
 pub fn check(kind: Kind, row: &Row, tenant: &str) -> Vec<RowError> {
     let mut out = Vec::new();
@@ -213,12 +207,6 @@ pub fn check(kind: Kind, row: &Row, tenant: &str) -> Vec<RowError> {
                 // The remaining rule: the second phone differs from the first.
                 out.push(error(row.line, Some("phoneSecondary"), "SAME_AS_PRIMARY"));
             }
-        }
-        Kind::Staff => {
-            out.extend(bad("schoolId", id("schoolId")));
-            out.extend(bad("email", biodata::email(row.text("email"))));
-            out.extend(bad("fullName", name(row.text("fullName"))));
-            out.extend(bad("role", STAFF_ROLES.contains(&row.text("role"))));
         }
     }
     out

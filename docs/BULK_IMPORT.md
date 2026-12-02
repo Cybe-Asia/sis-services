@@ -1,7 +1,8 @@
 # Bulk import (Admin)
 
-ADR 0029 Decision 6, ticket T6: the tenant's Admin imports classes, students, guardians and staff from CSV, checks
-every row first (dry run), then commits, and lists what was imported. Code: `src/bulk_import/`.
+ADR 0029 Decision 6, ticket T6: the tenant's Admin imports classes, students and guardians from CSV, checks every
+row first (dry run), then commits, and lists what was imported. Staff members are Auth's records (`StaffMember`);
+their import is an Auth ticket, not a SIS route. Code: `src/bulk_import/`.
 
 ## Access
 
@@ -21,7 +22,7 @@ every row first (dry run), then commits, and lists what was imported. Code: `src
 {"kind": "students", "dryRun": true, "idempotencyKey": null, "csv": "schoolId,classId,fullName,dateOfBirth\n…"}
 ```
 
-- `kind`: `classes`, `students`, `guardians` or `staff`.
+- `kind`: `classes`, `students` or `guardians` (anything else, including `staff`, answers `400 INVALID_INPUT`).
 - `dryRun: true` checks every row and writes nothing.
 - `dryRun: false` needs `idempotencyKey` (1–128 characters of `[A-Za-z0-9_.:-]`, unique per tenant; use one key per
   file the user confirmed). The same key again answers the first commit's record with `"replayed": true` and writes
@@ -37,9 +38,8 @@ left out. Blank cells are "not given". `line` in errors is the line in the file 
 | kind | required columns | optional columns | written through |
 | --- | --- | --- | --- |
 | `classes` | `schoolId`, `name`, `yearGroup`, `academicYear` | — | `create_section` (same rules as `POST /api/leads/v1/admin/sis/sections`), class in the school's tenant |
-| `students` | `schoolId`, `classId`, `fullName`, `dateOfBirth` (`YYYY-MM-DD`, in the past) | `gender` (`male`/`female`), `nisn` (10 digits), `birthPlace` | new Student + active enrolment in that active class, as the admission handover does (`STU-…` enrolled id, student number, enrolment history); biodata rules of `docs/STUDENT_BIODATA.md` |
+| `students` | `schoolId`, `classId`, `fullName`, `dateOfBirth` (`YYYY-MM-DD`, in the past) | `gender` (`male`/`female`), `nisn` (10 digits), `birthPlace` | new Student, enrolled in that active class through the admission handover's own enrolment code (`enrollment_handover::enrolment`: `STU-…` enrolled id, student number, entry/graduation years, enrolment history, `SISEnrollmentAudit` kind `bulk_import`); biodata rules of `docs/STUDENT_BIODATA.md` |
 | `guardians` | `fullName`, `relationship` (`father`/`mother`/`guardian`), `phonePrimary`, and exactly one of `studentId` / `studentNisn` | `phoneSecondary`, `email` | the Student biodata record (`docs/STUDENT_BIODATA.md`): read, append, save with its version check and audit; at most 3 guardians per Student |
-| `staff` | `schoolId`, `email`, `fullName`, `role` (`teacher`/`school_admin`/`staff`) | — | **checked only**: staff members are Auth's records; commit answers `409 STAFF_IMPORT_IN_AUTH` until Auth has a bulk staff route |
 
 `studentId` is the Student id SIS shows (`Student.studentId`, also `createdIds[].studentId` of a students import).
 A Student of another tenant, or of a school the caller does not cover, is `STUDENT_NOT_FOUND`.
@@ -53,7 +53,7 @@ A Student of another tenant, or of a school the caller does not cover, is `STUDE
 ```
 
 Row codes: `REQUIRED`, `INVALID_VALUE`, `COLUMN_COUNT` (cell count differs from the header), `DUPLICATE_ROW` (same
-class `schoolId`+`name`+`academicYear`, student `nisn` or staff `email` earlier in the file, case-insensitive),
+class `schoolId`+`name`+`academicYear` or student `nisn` earlier in the file, case-insensitive),
 `SCHOOL_NOT_ALLOWED`, `CLASS_EXISTS` (that school already has a class of that name in that academic year),
 `CLASS_NOT_FOUND` (no active class of that id in that school and tenant), `NISN_IN_USE` (NISN is unique across all
 Students), `ONE_STUDENT_REFERENCE`, `STUDENT_NOT_FOUND`, `GUARDIAN_LIMIT` (existing plus imported guardians > 3),
@@ -97,12 +97,12 @@ recorded.
 
 `(:SisImport {import_id, key: "<tenantId>|<idempotencyKey>" (unique), tenant_id, kind, status, total, created,
 failed, errors (JSON, first 200), school_ids, actor_staff_member_id, actor_user_id, created_at, created_ms,
-finished_at})`. Imported Students and their enrolments carry `import_id`; imported Students have
+finished_at})`. Imported Students, their enrolments and their `SISEnrollmentAudit` rows carry `import_id`; imported Students have
 `applicantStatus: 'imported'` and an id `STUDENT-<uuid>`.
 
 ## Limits and open points
 
-- Staff commit waits for an Auth bulk staff route (Auth owns `StaffMember`; SIS never creates staff).
+- Staff import is Auth's ticket (Auth owns `StaffMember`; SIS never creates staff).
 - Commits run inside the request (500 rows ≈ one transaction each). A restart mid-way leaves the record `running`;
   retrying with the same key answers that record, so start a new key after checking what was written.
 - A guardian is appended; the import never edits or removes existing guardians. No Parent sign-in account is

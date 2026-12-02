@@ -85,11 +85,8 @@ pub async fn execute(graph: &Graph, actor: &Actor, c: &Command) -> Result<Receip
         // All shared write locks are held before the final fresh authority read.
         tx.run(parameters("MERGE(h:SISEnrollmentHandover {student_id:$student}) ON CREATE SET h.version=0 SET h.lock=coalesce(h.lock,0)+1 WITH h MATCH(s:Student {studentId:$student}) SET s.sis_enrollment_lock=coalesce(s.sis_enrollment_lock,0)+1 WITH h,s MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) SET sec.sis_enrollment_lock=coalesce(sec.sis_enrollment_lock,0)+1",actor,c)).await.map_err(|_|Error::Unavailable)?;
         let request=serde_json::to_string(c).map_err(|_|Error::Unavailable)?;
-        let permanent=format!("STU-{}",uuid::Uuid::new_v4());
-        let number=format!("{}{}-{}",c.school_id.trim_start_matches("SCH-"),chrono::Utc::now().format("%Y"),&uuid::Uuid::new_v4().simple().to_string()[..12]);
-        // Stored with the placement; a year group or academic year it cannot read leaves both empty (null).
-        let years=super::school_years::school_years(&c.school_id,&c.year_group,&c.academic_year);
-        let q=parameters(&format!("{FAMILY}{CURRENT}{}",CREATE.replace("/*ENROLMENT_PERIOD*/",&crate::enrolment_history::record("handover"))),actor,c).param("entry",years.map(|y|y.0)).param("graduation",years.map(|y|y.1)).param("request",request).param("permanent",permanent).param("number",number).param("handover",format!("SISHAND-{}",uuid::Uuid::new_v4())).param("audit",format!("SISAUD-{}",uuid::Uuid::new_v4()));
+        let q=parameters(&format!("{FAMILY}{CURRENT}{}",CREATE.replace("/*ENROL*/",&super::enrolment::create("handover","admission_handover"))),actor,c).param("request",request).param("handover",format!("SISHAND-{}",uuid::Uuid::new_v4()));
+        let (q,_)=super::enrolment::parameters(q,&c.school_id,&c.year_group,&c.academic_year);
         let mut rows=tx.execute(q).await.map_err(|_|Error::Conflict)?;
         let row=rows.next(&mut tx).await.map_err(|_|Error::Unavailable)?.ok_or(Error::Conflict)?;
         let receipt=Receipt {contract_version:1,version:1,student_id:c.student_id.clone(),enrolled_student_id:row.get("permanent").map_err(|_|Error::Unavailable)?,student_number:row.get("number").map_err(|_|Error::Unavailable)?,school_id:c.school_id.clone(),tenant_id:c.tenant_id.clone(),section_id:c.section_id.clone(),year_group:c.year_group.clone(),academic_year:c.academic_year.clone(),enrolment_date:row.get("date").map_err(|_|Error::Unavailable)?};

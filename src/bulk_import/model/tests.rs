@@ -69,8 +69,4 @@ fn every_row_is_checked_with_the_create_paths_rules() {
             (5, Some("studentId"), "ONE_STUDENT_REFERENCE"),
         ]
     );
-    assert_eq!(
-        codes(Kind::Staff, "schoolId,email,fullName,role\nSCH-A,guru@example.test,Bu Rina,teacher\nSCH-A,guru,Pak,owner\n"),
-        vec![(3, Some("email"), "INVALID_VALUE"), (3, Some("role"), "INVALID_VALUE")]
-    );
 }

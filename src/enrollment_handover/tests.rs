@@ -281,7 +281,8 @@ async fn admissions_managers_can_place_but_staff_and_foreign_scopes_cannot() {
         let (schools, tenants): (Vec<String>, Vec<String>) = match scope {
             "own" => (vec![c.school_id.clone()], vec![c.tenant_id.clone()]),
             "other" => (vec![format!("{mark}-other-school")], vec![c.tenant_id.clone()]),
-            _ => (vec![], vec![]),
+            // ADR 0029: an unscoped grant covers its own tenant only.
+            _ => (vec![], vec![c.tenant_id.clone()]),
         };
         g.run(
             query("MATCH(s:StaffMember {id:$id}) SET s.roles=$roles, s.schoolIds=$schools, s.tenantIds=$tenants")

@@ -131,6 +131,12 @@ async fn imports_stay_inside_the_callers_tenant_and_schools() {
         1
     );
 
+    // The handover's enrolment: same audit row (kind `bulk_import`) and enrolment-history year.
+    assert_eq!(
+        count(&g, "MATCH(s:Student {nisn:'9900000002'})-[:ENROLLED_AS]->(e:EnrolledStudent) MATCH(a:SISEnrollmentAudit {kind:'bulk_import',enrolled_student_id:e.student_id,tenant_id:$ta}) WHERE a.import_id=e.import_id AND e.student_number IS NOT NULL MATCH(:SISEnrolmentPeriod {student_id:s.studentId,tenant_id:$ta,source:'import'}) RETURN count(a) AS n", &f).await,
+        1
+    );
+
     // Guardians: by NISN or id, only of A's own students; B's student is unknown to A.
     let guardians = format!("studentId,studentNisn,fullName,relationship,phonePrimary,email\n,9900000002,Ibu Siti,mother,0812 1111 2222,ibu@example.test\n{}-child-b,,Ibu B,mother,0812 1111 3333,\n,9900000001,Ayah B,father,0812 1111 4444,\n", f.tag);
     let dry = post(&s, &f, "owner-a", &f.ta, body("guardians", true, None, &guardians)).await.unwrap();
@@ -141,10 +147,9 @@ async fn imports_stay_inside_the_callers_tenant_and_schools() {
     assert_eq!(count(&g, "MATCH(:Student {nisn:'9900000002'})-[:HAS_GUARDIAN]->(g:Guardian {tenant_id:$ta}) RETURN count(g) AS n", &f).await, 1);
     assert_eq!(count(&g, "MATCH(:Student {nisn:'9900000001'})-[:HAS_GUARDIAN]->(g) RETURN count(g) AS n", &f).await, 0);
 
-    // Staff files are checked, not committed (Auth owns staff members).
+    // Staff are Auth's records: not an import kind here.
     let staff = format!("schoolId,email,fullName,role\n{sa},guru@example.test,Bu Rina,teacher\n");
-    assert_eq!(post(&s, &f, "owner-a", &f.ta, body("staff", true, None, &staff)).await.unwrap()["valid"], 1);
-    assert_eq!(post(&s, &f, "owner-a", &f.ta, body("staff", false, Some("k4"), &staff)).await.unwrap_err().1["code"], "STAFF_IMPORT_IN_AUTH");
+    assert_eq!(post(&s, &f, "owner-a", &f.ta, body("staff", true, None, &staff)).await.unwrap_err().0, 400);
 
     // History: A's Owner sees A's three imports, newest first, page by page; B sees none of them.
     let page = |who: &str, tenant: &str, limit: i64, cursor: Option<String>| {

@@ -45,14 +45,18 @@ fn placements_read_the_stored_year_and_a_class_wins_the_same_year() {
 
 #[test]
 fn every_writer_uses_one_key_and_clears_the_backfill_mark() {
-    for source in ["roster", "handover"] {
+    for source in ["roster", "handover", "import"] {
         let clause = super::record(source);
         assert!(clause.contains(super::KEY));
         assert!(clause.contains("period.backfill_run=null"));
         assert!(clause.contains(&format!("period.source='{source}'")));
     }
+    // The handover and bulk import enrol through one fragment, which records the year.
     let handover = include_str!("../enrollment_handover/create.cypher");
-    assert_eq!(handover.matches("/*ENROLMENT_PERIOD*/").count(), 1);
+    assert_eq!(handover.matches("/*ENROL*/").count(), 1);
+    for (history, kind) in [("handover", "admission_handover"), ("import", "bulk_import")] {
+        assert!(crate::enrollment_handover::enrolment::create(history, kind).contains(&super::record(history)));
+    }
 }
 
 #[tokio::test]

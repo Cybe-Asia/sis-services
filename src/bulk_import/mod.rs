@@ -1,5 +1,5 @@
-//! Bulk import of students, guardians, staff and classes from CSV for the tenant's Admin (ADR 0029 Decision 6,
-//! ticket T6; contract `docs/BULK_IMPORT.md`). Every row is checked first; a dry run answers the per-row errors,
+//! Bulk import of students, guardians and classes from CSV for the tenant's Admin (ADR 0029 Decision 6,
+//! ticket T6; contract `docs/BULK_IMPORT.md`). Staff members are Auth's records and are imported there. Every row is checked first; a dry run answers the per-row errors,
 //! a commit writes through the existing create paths and is recorded with its outcome for the import history.
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use crate::handlers::auth_helper::AdminActor;
@@ -47,7 +47,6 @@ fn identity(kind: Kind, row: &Row) -> Option<String> {
     match kind {
         Kind::Classes => Some(key(&["schoolId", "name", "academicYear"])),
         Kind::Students => row.get("nisn").map(str::to_owned),
-        Kind::Staff => Some(key(&["email"])),
         Kind::Guardians => None,
     }
 }
@@ -130,11 +129,6 @@ async fn post_import(
     if !matches!(status.as_str(), "trial" | "active") {
         return Err(refuse(StatusCode::CONFLICT, "TENANT_NOT_ACTIVE", json!({})));
     }
-    // shortcut: staff members are Auth's records (StaffMember, `admin/staff-users`); SIS checks staff files but
-    // cannot create them. Commit them here once Auth has a bulk staff route SIS may call.
-    if kind == Kind::Staff {
-        return Err(refuse(StatusCode::CONFLICT, "STAFF_IMPORT_IN_AUTH", json!({})));
-    }
     if !checked.errors.is_empty() {
         return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, "IMPORT_INVALID", json!({"errors": checked.errors})));
     }
@@ -184,7 +178,6 @@ async fn commit(state: &AppState, actor: &AdminActor, kind: Kind, tenant: &str, 
                 Some(child) => guardian(state, actor, tenant, child, row).await,
                 None => Err("STUDENT_NOT_FOUND"),
             },
-            Kind::Staff => Err("STAFF_IMPORT_IN_AUTH"),
         };
         match done {
             Ok(v) => created.push(v),

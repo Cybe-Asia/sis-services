@@ -43,7 +43,6 @@ pub async fn references(graph: &Graph, kind: Kind, tenant: &str, rows_in: &[&Row
         return Ok(found);
     }
     let q = match kind {
-        Kind::Staff => return Ok(found),
         Kind::Classes => query(
             "UNWIND range(0, size($school)-1) AS i \
              OPTIONAL MATCH (s:Section {school_id:$school[i], tenant_id:$tenant, name:$name[i], academic_year:$year[i]}) \

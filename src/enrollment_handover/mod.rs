@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 pub(crate) mod auth;
 mod billing;
 mod context;
+pub(crate) mod enrolment;
 mod model;
 mod repository;
 pub(crate) mod school_years;

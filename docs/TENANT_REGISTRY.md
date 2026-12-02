@@ -144,7 +144,8 @@ Callers check `status` themselves (only `trial` and `active` serve requests) and
 - Every send to notification-services names the tenant (`docs/TENANT_SENDERS.md` there): safety report emails and
   safety camera WhatsApp alerts send `tenantId` and `schoolId` of the report or event; pushes (school broadcasts,
   school articles, Student push) send `tenantId` of the school.
-- Bulk import for the tenant's Admin: `docs/BULK_IMPORT.md`.
+- Bulk import of classes, students and guardians for the tenant's Admin: `docs/BULK_IMPORT.md`. Students enrol
+  through the admission handover's enrolment code (`src/enrollment_handover/enrolment.rs`).
 
 ## Tests
 
