@@ -1,0 +1,154 @@
+use super::*;
+use neo4rs::{query, Graph};
+
+const BOLT: &str = "127.0.0.1:3223";
+
+fn state(g: &Graph) -> AppState {
+    AppState {
+        graph: g.clone(),
+        config: AppConfig {
+            tenant_registry_admin_token: Some("a".repeat(32)),
+            tenant_registry_read_token: Some("r".repeat(32)),
+            ..Default::default()
+        },
+        http_client: reqwest::Client::new(),
+    }
+}
+fn token(t: &str) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert("x-internal-token", t.parse().unwrap());
+    h
+}
+fn admin() -> HeaderMap {
+    token(&"a".repeat(32))
+}
+fn read() -> HeaderMap {
+    token(&"r".repeat(32))
+}
+fn tenant_body(v: Value) -> Result<Json<TenantInput>, JsonRejection> {
+    Ok(Json(serde_json::from_value(v).unwrap()))
+}
+fn code(r: Result<Json<Value>, Failure>) -> (u16, String) {
+    let (s, body) = r.unwrap_err();
+    (s.as_u16(), body.0["error"]["code"].as_str().unwrap_or("").to_owned())
+}
+async fn snapshot(g: &Graph) -> Vec<String> {
+    let mut rows = g
+        .execute(query(
+            "MATCH (n) WITH count(n) AS nodes MATCH ()-[r]->() WITH nodes, count(r) AS rels \
+             MATCH (t:Tenant) WITH nodes, rels, t ORDER BY t.tenant_id \
+             WITH nodes, rels, collect(t.tenant_id+'@'+t.version+'@'+toString(t.updated_at)) AS tenants \
+             MATCH (s:School) WITH nodes, rels, tenants, s ORDER BY s.school_id \
+             WITH nodes, rels, tenants, collect(s.school_id+'|'+coalesce(s.school_name,'')+'|'+coalesce(s.school_code,'')+'|'+coalesce(toString(s.grade_from),'')+'-'+coalesce(toString(s.grade_to),'')) AS schools \
+             RETURN [toString(nodes), toString(rels)] + tenants + schools AS snap",
+        ))
+        .await
+        .unwrap();
+    rows.next().await.unwrap().unwrap().get("snap").unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert_eq!(uri, BOLT);
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+    // Existing data as payment-services' seed and the staging clean-up left it; one IIHS carries the old `name`.
+    g.run(query(
+        "CREATE(:School {school_id:'SCH-IISS',tenant_id:'TENANT-001',school_code:'IISS',school_name:'International Islamic Secondary School',status:'active'}) \
+         CREATE(:School {school_id:'SCH-IIHS',tenant_id:'TENANT-001',name:'International Islamic High School',status:'active'}) \
+         CREATE(:School {school_id:'SCH-OTHER',tenant_id:'TENANT-OTHER',school_name:'Elsewhere'})",
+    ))
+    .await
+    .unwrap();
+
+    // Migration: TENANT-001 is registered with its schools, ids unchanged; a second run changes nothing.
+    init(&g).await.unwrap();
+    let first = snapshot(&g).await;
+    init(&g).await.unwrap();
+    assert_eq!(snapshot(&g).await, first);
+    let s = state(&g);
+    let Json(iiec) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
+    assert_eq!(iiec["name"], "IIEC");
+    assert_eq!(iiec["status"], "active");
+    assert_eq!(iiec["version"], 1);
+    assert_eq!(iiec["brand"]["logoUrl"], "/brand/iiec-logo.png");
+    assert_eq!(iiec["hosts"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        iiec["schools"],
+        json!([
+            {"schoolId":"SCH-IIHS","name":"International Islamic High School","code":"IIHS","gradeFrom":10,"gradeTo":12,"status":"active"},
+            {"schoolId":"SCH-IISS","name":"International Islamic Secondary School","code":"IISS","gradeFrom":7,"gradeTo":9,"status":"active"}
+        ])
+    );
+    let lookup = |host: &str| {
+        get_by_host(State(s.clone()), read(), Ok(Query(HostLookup { host: host.into() })))
+    };
+    assert_eq!(lookup("Parent.TWSI.school").await.unwrap()["tenantId"], "TENANT-001");
+    assert_eq!(code(lookup("unknown.example.com").await), (404, "TENANT_NOT_FOUND".into()));
+    assert_eq!(code(lookup("not a host").await), (400, "INVALID_INPUT".into()));
+
+    // Callers without the right token are refused, and nothing is written.
+    let create = |headers: HeaderMap, v: Value| put_tenant(State(s.clone()), headers, Path("TENANT-002".into()), tenant_body(v));
+    let new = json!({"expectedVersion":0,"name":"Yayasan Contoh","plan":"standard","entitlements":["learning"],"hosts":["contoh.example.id"]});
+    assert_eq!(code(create(read(), new.clone()).await).0, 401);
+    assert_eq!(code(create(HeaderMap::new(), new.clone()).await).0, 401);
+    assert_eq!(code(get_tenant(State(s.clone()), token("x"), Path("TENANT-001".into())).await).0, 401);
+    assert!(repository::by_id(&g, "TENANT-002").await.unwrap().is_none());
+
+    // Create, then a second create and a stale update conflict.
+    let Json(created) = create(admin(), new.clone()).await.unwrap();
+    assert_eq!((created["status"].clone(), created["version"].clone()), (json!("trial"), json!(1)));
+    assert_eq!(code(create(admin(), new.clone()).await), (409, "TENANT_EXISTS".into()));
+    let stale = json!({"expectedVersion":5,"name":"X"});
+    assert_eq!(code(create(admin(), stale).await), (409, "VERSION_CONFLICT".into()));
+    assert_eq!(code(put_tenant(State(s.clone()), admin(), Path("TENANT-404".into()), tenant_body(json!({"expectedVersion":1,"name":"X"}))).await).0, 404);
+    assert_eq!(code(put_tenant(State(s.clone()), admin(), Path("tenant-2".into()), tenant_body(new.clone())).await).0, 400);
+
+    // Hosts are unique across tenants; a refused update leaves no orphan host behind.
+    let steal = json!({"expectedVersion":1,"name":"Yayasan Contoh","hosts":["contoh.example.id","portal.twsi.school","fresh.example.id"]});
+    assert_eq!(code(create(admin(), steal).await), (409, "HOST_TAKEN".into()));
+    assert!(lookup("fresh.example.id").await.is_err());
+    let Json(updated) = create(admin(), json!({"expectedVersion":1,"name":"Yayasan Contoh Pendidikan","hosts":["app.contoh.example.id"],
+        "brand":{"displayName":"Contoh","primaryColor":"#112233"}})).await.unwrap();
+    assert_eq!(updated["version"], 2);
+    assert_eq!(updated["hosts"], json!(["app.contoh.example.id"]));
+    assert_eq!(updated["plan"], Value::Null);
+    assert!(lookup("contoh.example.id").await.is_err(), "the dropped host is free again");
+
+    // Schools: create, update, and ids that belong elsewhere are refused.
+    let school = |t: &str, id: &str, v: Value| {
+        put_school(State(s.clone()), admin(), Path((t.into(), id.into())), Ok(Json(serde_json::from_value(v).unwrap())))
+    };
+    let Json(with_school) = school("TENANT-002", "SCH-CONTOH", json!({"name":"SMP Contoh","code":"SMPC","gradeFrom":7,"gradeTo":9})).await.unwrap();
+    assert_eq!(with_school["schools"][0]["status"], "active");
+    let Json(renamed) = school("TENANT-002", "SCH-CONTOH", json!({"name":"SMP Contoh Satu","code":"SMPC","gradeFrom":7,"gradeTo":9})).await.unwrap();
+    assert_eq!(renamed["schools"].as_array().unwrap().len(), 1);
+    assert_eq!(renamed["schools"][0]["name"], "SMP Contoh Satu");
+    assert_eq!(code(school("TENANT-002", "SCH-IISS", json!({"name":"Mine now"})).await), (409, "SCHOOL_ID_TAKEN".into()));
+    assert_eq!(code(school("TENANT-002", "SCH-X", json!({"name":"X","gradeFrom":7})).await).0, 400);
+    assert_eq!(code(school("TENANT-404", "SCH-X", json!({"name":"X"})).await).0, 404);
+
+    // Status: allowed moves only; archived is final and freezes the tenant.
+    let status = |to: &str| post_status(State(s.clone()), admin(), Path("TENANT-002".into()), Ok(Json(serde_json::from_value(json!({"status":to})).unwrap())));
+    assert_eq!(code(status("suspended").await), (409, "ILLEGAL_TRANSITION".into()));
+    assert_eq!(status("active").await.unwrap()["status"], "active");
+    assert_eq!(code(status("trial").await), (409, "ILLEGAL_TRANSITION".into()));
+    assert_eq!(code(status("archived").await), (409, "ILLEGAL_TRANSITION".into()));
+    assert_eq!(status("suspended").await.unwrap()["status"], "suspended");
+    assert_eq!(status("archived").await.unwrap()["status"], "archived");
+    assert_eq!(code(status("active").await), (409, "ILLEGAL_TRANSITION".into()));
+    assert_eq!(code(create(admin(), json!({"expectedVersion":6,"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
+    assert_eq!(code(school("TENANT-002", "SCH-CONTOH", json!({"name":"X"})).await), (409, "TENANT_ARCHIVED".into()));
+
+    // An operator edit of TENANT-001 survives the next start-up.
+    let Json(edited) = put_tenant(State(s.clone()), admin(), Path("TENANT-001".into()), tenant_body(json!({
+        "expectedVersion":1,"name":"IIEC","hosts":["parent.twsi.school"],
+        "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png"}}))).await.unwrap();
+    init(&g).await.unwrap();
+    let Json(after) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
+    assert_eq!(after, edited);
+    assert_eq!(after["hosts"], json!(["parent.twsi.school"]));
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+}

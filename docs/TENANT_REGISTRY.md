@@ -1,0 +1,108 @@
+# Tenant registry
+
+ADR 0029 Decision 2 (ticket T1): SIS owns the list of tenants (foundations) and the schools under them. The platform
+API changes it; every other service only reads it. Code: `src/tenant_registry/`, migration
+`migrations/0010_tenant_registry.cypher` (runs at every start-up).
+
+## Graph
+
+- `(:Tenant {tenant_id, name, status, plan, entitlements, display_name, logo_url, primary_color, secondary_color,
+  accent_color, version, created_at, updated_at, status_changed_at})`, `tenant_id` unique.
+- `(:Tenant)-[:SERVES_HOST]->(:TenantHost {host})`, `host` unique, so one host belongs to at most one tenant.
+- `(:School {tenant_id, school_id, school_name, school_code, grade_from, grade_to, status})-[:BELONGS_TO_TENANT]->(:Tenant)`.
+  Existing School nodes keep their ids and properties; the registry only adds the link and fills empty fields.
+- Integration secrets (WhatsApp, SMTP, payment gateway) are not stored here yet (T6/T7, ADR 0029 Decision 8).
+
+### TENANT-001
+
+The migration registers `TENANT-001` once, as status `active`:
+
+| Field | Value | Source |
+| --- | --- | --- |
+| name / display name | `IIEC` / `International Islamic Education Council` | admission-services `src/utils/branded_email.rs` |
+| logo | `/brand/iiec-logo.png` (path served by each web app) | web apps `public/brand/` |
+| colours | `#0b6e4f`, `#2b4162`, `#e1c15a` | parent portal default theme (`globals.css`) |
+| hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
+| plan, entitlements | empty | not defined before phase 1 |
+
+Every `School {tenant_id:'TENANT-001'}` is linked to it at each start-up. `SCH-IISS` (IISS, grades 7–9) and
+`SCH-IIHS` (IIHS, grades 10–12) get their code, name and grades where those are empty (payment-services seed names,
+`LEARNING_SCHOOLS`). Once registered, the tenant row and its hosts are never rewritten by the migration, so edits
+through the API survive restarts.
+
+## Authentication
+
+Service tokens in `X-Internal-Token` (at least 32 bytes, compared in constant time; an unset token answers 503):
+
+- `TENANT_REGISTRY_ADMIN_TOKEN`: platform writes, and reads. Temporary: T3 replaces it with a Staff SSO session that
+  holds the platform operator role.
+- `TENANT_REGISTRY_READ_TOKEN`: reads only, for other services (T2 onward).
+
+A wrong or missing token answers `401`. The routes are for in-cluster callers only; do not expose them on a public
+ingress.
+
+## Platform API
+
+Errors are `{"error":{"code":"…"}}`. Invalid ids, bodies or unknown fields answer `400 INVALID_INPUT`. Every write
+answers the tenant as read below.
+
+### `PUT /api/v1/sis-service/platform/tenants/{tenantId}`
+
+Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields (`expectedVersion` = the current
+`version`). Ids are upper-case letters, digits and hyphens, 3–64 characters (`TENANT-002`).
+
+```json
+{
+  "expectedVersion": 0,
+  "name": "Yayasan Contoh",                 // 1–200 characters
+  "plan": "standard",                        // optional, lower-case key
+  "entitlements": ["learning", "shop"],      // up to 64 unique lower-case keys
+  "brand": {"displayName": "…", "logoUrl": "https://… or /path", "primaryColor": "#112233",
+            "secondaryColor": "#…", "accentColor": "#…"},   // every field optional
+  "hosts": ["contoh.example.id"]             // up to 32 host names, lower-cased, no scheme or port
+}
+```
+
+`409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
+tenant serves), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts left out of the
+list are released.
+
+### `POST /api/v1/sis-service/platform/tenants/{tenantId}/status`
+
+`{"status": "active"}`. Allowed: trial→active, active→suspended, suspended→active, suspended→archived,
+trial→archived. Archived is final. The current status again is a no-op. Otherwise `409 ILLEGAL_TRANSITION`.
+
+### `PUT /api/v1/sis-service/platform/tenants/{tenantId}/schools/{schoolId}`
+
+Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "code": "SMPC", "gradeFrom": 7,
+"gradeTo": 9}`. `code` is optional (upper-case, up to 16); grades are both present or both absent, 1–13, from ≤ to.
+`409`: `SCHOOL_ID_TAKEN` (the id belongs to another tenant), `DUPLICATE_SCHOOL` (two School nodes already share it),
+`TENANT_ARCHIVED`.
+
+## Read API (other services)
+
+- `GET /api/v1/sis-service/internal/tenants/{tenantId}`
+- `GET /api/v1/sis-service/internal/tenants?host=parent.twsi.school`
+
+`404 TENANT_NOT_FOUND` for an unknown id or host; the caller refuses the request. `200`:
+
+```json
+{
+  "tenantId": "TENANT-001", "name": "IIEC", "status": "active", "plan": null, "entitlements": [],
+  "brand": {"displayName": "International Islamic Education Council", "logoUrl": "/brand/iiec-logo.png",
+            "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a"},
+  "hosts": ["elearning.twsi.school", "…"], "version": 1,
+  "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
+               "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
+}
+```
+
+Callers check `status` themselves (only `trial` and `active` serve requests) and cache an entry for at most 60 s
+(ADR 0029 Decision 10). SIS does not cache it.
+
+## Tests
+
+- Unit: `cargo test --bin sis-service tenant_registry`.
+- Graph: `SCHOOL_PORTAL_TEST_BOLT=127.0.0.1:3223 cargo test --bin sis-service tenant_registry -- --ignored` on a
+  disposable Neo4j (`docker run --rm -d -p 127.0.0.1:3223:7687 -e NEO4J_AUTH=neo4j/parent-otp-fixture-password
+  neo4j:5.26-community`). It wipes that graph.

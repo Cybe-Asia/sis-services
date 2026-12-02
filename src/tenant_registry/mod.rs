@@ -1,0 +1,159 @@
+//! Tenant and school registry (ADR 0029 Decision 2, `docs/TENANT_REGISTRY.md`). The platform API creates and
+//! changes tenants and their schools; other services read a tenant by id or by request host.
+use crate::academic_staffing::repository::{refuse, Failure};
+use crate::config::config::AppConfig;
+use crate::school_portal::auth::internal_token;
+use crate::AppState;
+use axum::{
+    extract::{rejection::JsonRejection, rejection::QueryRejection, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post, put},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub mod model;
+pub mod repository;
+
+use model::{registry_id, SchoolInput, StatusInput, TenantInput};
+pub use repository::init;
+
+fn invalid() -> Failure {
+    refuse(StatusCode::BAD_REQUEST, "INVALID_INPUT", json!({}))
+}
+fn not_found() -> Failure {
+    refuse(StatusCode::NOT_FOUND, "TENANT_NOT_FOUND", json!({}))
+}
+
+// shortcut: platform writes take the shared TENANT_REGISTRY_ADMIN_TOKEN service token because the platform
+// operator role does not exist yet; T3 (ADR 0029 Decision 4) replaces it with a Staff SSO platform-role session.
+fn platform(config: &AppConfig, h: &HeaderMap) -> Result<(), Failure> {
+    internal_token(config.tenant_registry_admin_token.as_deref(), h)
+}
+/// Reads take the read token other services hold, or the platform token.
+fn reader(config: &AppConfig, h: &HeaderMap) -> Result<(), Failure> {
+    internal_token(config.tenant_registry_read_token.as_deref(), h).or_else(|refused| {
+        platform(config, h).map_err(|other| if other.0 == StatusCode::UNAUTHORIZED { other } else { refused })
+    })
+}
+
+fn tenant_id(id: &str) -> Result<(), Failure> {
+    registry_id(id).then_some(()).ok_or_else(invalid)
+}
+
+async fn found(state: &AppState, tenant: &str) -> Result<Json<Value>, Failure> {
+    repository::by_id(&state.graph, tenant).await?.map(Json).ok_or_else(not_found)
+}
+
+async fn get_tenant(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
+    reader(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    found(&state, &tenant).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostLookup {
+    host: String,
+}
+
+/// An unknown host is a 404: the caller refuses the request (ADR 0029 Decision 3).
+async fn get_by_host(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    q: Result<Query<HostLookup>, QueryRejection>,
+) -> Result<Json<Value>, Failure> {
+    reader(&state.config, &h)?;
+    let Query(q) = q.map_err(|_| invalid())?;
+    let host = model::host(&q.host).ok_or_else(invalid)?;
+    repository::by_host(&state.graph, &host).await?.map(Json).ok_or_else(not_found)
+}
+
+async fn put_tenant(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Json<TenantInput>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    let Json(input) = body.map_err(|_| invalid())?;
+    repository::save_tenant(&state.graph, &tenant, input.validated().ok_or_else(invalid)?).await?;
+    found(&state, &tenant).await
+}
+
+async fn post_status(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Json<StatusInput>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    let Json(input) = body.map_err(|_| invalid())?;
+    repository::set_status(&state.graph, &tenant, input.status).await?;
+    found(&state, &tenant).await
+}
+
+async fn put_school(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path((tenant, school)): Path<(String, String)>,
+    body: Result<Json<SchoolInput>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    tenant_id(&school)?;
+    let Json(input) = body.map_err(|_| invalid())?;
+    repository::save_school(&state.graph, &tenant, &school, input.validated().ok_or_else(invalid)?).await?;
+    found(&state, &tenant).await
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
+        .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
+        .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
+        .route("/api/v1/sis-service/internal/tenants", get(get_by_host))
+        .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+}
+
+#[cfg(test)]
+mod database_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> AppConfig {
+        AppConfig {
+            tenant_registry_admin_token: Some("a".repeat(32)),
+            tenant_registry_read_token: Some("r".repeat(32)),
+            ..Default::default()
+        }
+    }
+    fn with(token: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("x-internal-token", token.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn writes_need_the_platform_token_and_reads_take_either() {
+        let c = config();
+        assert!(platform(&c, &with(&"a".repeat(32))).is_ok());
+        assert_eq!(platform(&c, &with(&"r".repeat(32))).unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(platform(&c, &HeaderMap::new()).unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert!(reader(&c, &with(&"r".repeat(32))).is_ok());
+        assert!(reader(&c, &with(&"a".repeat(32))).is_ok());
+        assert_eq!(reader(&c, &with("wrong")).unwrap_err().0, StatusCode::UNAUTHORIZED);
+        // Unconfigured tokens refuse everyone.
+        let none = AppConfig::default();
+        assert_eq!(platform(&none, &with(&"a".repeat(32))).unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reader(&none, &with(&"r".repeat(32))).unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+        let read_only = AppConfig { tenant_registry_admin_token: None, ..config() };
+        assert_eq!(reader(&read_only, &with("wrong")).unwrap_err().0, StatusCode::UNAUTHORIZED);
+    }
+}

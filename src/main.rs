@@ -51,6 +51,7 @@ mod education_calendar;
 mod school_articles;
 mod school_broadcasts;
 mod student_push;
+mod tenant_registry;
 mod school_rooms;
 mod student_biodata;
 mod extra_curricular;
@@ -162,6 +163,7 @@ async fn main() {
     // Index setup for labels owned by this service.
     // Lead/Student indexes are owned by admission-services; don't
     // double-declare them here or we'll get constraint conflicts.
+    tenant_registry::init(&graph).await.expect("failed to initialize the tenant registry");
     repositories::sis_repository::init_section_indexes(&graph)
         .await
         .expect("failed to initialize section indexes");
@@ -206,6 +208,7 @@ async fn main() {
         .merge(school_articles::router())
         .merge(school_broadcasts::router())
         .merge(student_push::router())
+        .merge(tenant_registry::router())
         .merge(school_rooms::router())
         .merge(student_biodata::router())
         .merge(academic_teachers::router())

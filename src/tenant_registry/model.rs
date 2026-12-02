@@ -1,0 +1,266 @@
+//! Tenant registry inputs and their checks (ADR 0029 Decision 2). Pure: no graph, no HTTP.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Trial,
+    Active,
+    Suspended,
+    Archived,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Trial => "trial",
+            Status::Active => "active",
+            Status::Suspended => "suspended",
+            Status::Archived => "archived",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Status> {
+        serde_json::from_value(serde_json::Value::String(value.into())).ok()
+    }
+    /// trial→active, active↔suspended, suspended→archived, trial→archived. Archived is final.
+    pub fn can_move_to(self, to: Status) -> bool {
+        use Status::*;
+        matches!(
+            (self, to),
+            (Trial, Active) | (Active, Suspended) | (Suspended, Active) | (Suspended, Archived) | (Trial, Archived)
+        )
+    }
+}
+
+/// Tenant and school ids: upper-case letters, digits and hyphens, as `TENANT-001` and `SCH-IISS`.
+pub fn registry_id(value: &str) -> bool {
+    (3..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_uppercase()
+        && value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        && !value.ends_with('-')
+}
+
+/// A DNS host name without scheme, port or trailing dot, at least two labels. Lower-cased first.
+pub fn host(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let labels: Vec<&str> = value.split('.').collect();
+    let label_ok = |l: &&str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    let tld_ok = labels.last().is_some_and(|t| t.bytes().any(|b| b.is_ascii_lowercase()));
+    (value.len() <= 253 && labels.len() >= 2 && labels.iter().all(label_ok) && tld_ok).then_some(value)
+}
+
+fn text(value: &str, max: usize) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
+}
+fn key(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+}
+fn colour(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+/// An `https://` URL or a path served by the web apps themselves (`/brand/…`).
+fn logo(value: &str) -> bool {
+    let rest = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix('/').filter(|r| !r.starts_with('/')));
+    value.len() <= 2048 && rest.is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Brand {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub primary_color: Option<String>,
+    #[serde(default)]
+    pub secondary_color: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+}
+
+/// `PUT /platform/tenants/:id`: `expectedVersion` 0 creates the tenant, otherwise it must match.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantInput {
+    pub expected_version: i64,
+    pub name: String,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub entitlements: Vec<String>,
+    #[serde(default)]
+    pub brand: Brand,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+impl TenantInput {
+    /// Trimmed and lower-cased where that is the canonical form; `None` when any field is refused.
+    pub fn validated(self) -> Option<TenantInput> {
+        let name = text(&self.name, 200)?;
+        let plan = match self.plan {
+            Some(p) => Some(key(&p).then_some(p)?),
+            None => None,
+        };
+        let unique = |items: &[String]| items.iter().collect::<BTreeSet<_>>().len() == items.len();
+        if self.expected_version < 0
+            || self.entitlements.len() > 64
+            || !self.entitlements.iter().all(|e| key(e))
+            || !unique(&self.entitlements)
+            || self.hosts.len() > 32
+        {
+            return None;
+        }
+        let hosts = self.hosts.iter().map(|h| host(h)).collect::<Option<Vec<_>>>()?;
+        let b = self.brand;
+        let display_name = match b.display_name {
+            Some(d) => Some(text(&d, 200)?),
+            None => None,
+        };
+        let colours_ok = [&b.primary_color, &b.secondary_color, &b.accent_color]
+            .iter()
+            .all(|c| c.as_deref().is_none_or(colour));
+        if !unique(&hosts) || !colours_ok || !b.logo_url.as_deref().is_none_or(logo) {
+            return None;
+        }
+        Some(TenantInput {
+            expected_version: self.expected_version,
+            name,
+            plan,
+            entitlements: self.entitlements,
+            brand: Brand { display_name, ..b },
+            hosts,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusInput {
+    pub status: Status,
+}
+
+/// `PUT /platform/tenants/:id/schools/:school`: creates the school or updates its fields. Ids never change.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchoolInput {
+    pub name: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub grade_from: Option<i64>,
+    #[serde(default)]
+    pub grade_to: Option<i64>,
+}
+
+impl SchoolInput {
+    pub fn validated(self) -> Option<SchoolInput> {
+        let name = text(&self.name, 200)?;
+        let code_ok = self.code.as_deref().is_none_or(|c| {
+            (1..=16).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        });
+        // Same bounds as learning-api's LEARNING_SCHOOLS grade range (1–13, from ≤ to); both or neither.
+        let grades_ok = match (self.grade_from, self.grade_to) {
+            (None, None) => true,
+            (Some(from), Some(to)) => (1..=13).contains(&from) && (1..=13).contains(&to) && from <= to,
+            _ => false,
+        };
+        (code_ok && grades_ok).then_some(SchoolInput { name, ..self })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tenant(v: serde_json::Value) -> Option<TenantInput> {
+        serde_json::from_value::<TenantInput>(v).ok()?.validated()
+    }
+
+    #[test]
+    fn transitions_follow_the_adr_and_archived_is_final() {
+        use Status::*;
+        let all = [Trial, Active, Suspended, Archived];
+        let allowed: Vec<_> = all
+            .iter()
+            .flat_map(|f| all.iter().map(move |t| (*f, *t)))
+            .filter(|(f, t)| f.can_move_to(*t))
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![(Trial, Active), (Trial, Archived), (Active, Suspended), (Suspended, Active), (Suspended, Archived)]
+        );
+        assert_eq!(Status::parse("suspended"), Some(Suspended));
+        assert_eq!(Status::parse("deleted"), None);
+    }
+
+    #[test]
+    fn ids_and_hosts_are_checked_at_the_boundary() {
+        for ok in ["TENANT-001", "SCH-IISS", "ABC"] {
+            assert!(registry_id(ok), "{ok}");
+        }
+        for bad in ["", "AB", "tenant-001", "TENANT-", "-X1", "TENANT 1", "TENANT_1", &"A".repeat(65)] {
+            assert!(!registry_id(bad), "{bad}");
+        }
+        assert_eq!(host(" Parent.TWSI.school ").as_deref(), Some("parent.twsi.school"));
+        for bad in ["localhost", "a..b", "-a.com", "a-.com", "a.com:443", "https://a.com", "a.com.", "10.0.0.1", "a_b.com", "*.a.com"] {
+            assert_eq!(host(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn tenant_input_refuses_bad_fields_and_normalises_hosts() {
+        let ok = tenant(json!({"expectedVersion":0,"name":" IIEC ","plan":"standard","entitlements":["learning","shop"],
+            "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png","primaryColor":"#0b6e4f"},
+            "hosts":["Parent.twsi.school"]}))
+        .unwrap();
+        assert_eq!(ok.name, "IIEC");
+        assert_eq!(ok.hosts, vec!["parent.twsi.school"]);
+        for bad in [
+            json!({"expectedVersion":0,"name":""}),
+            json!({"expectedVersion":-1,"name":"X"}),
+            json!({"expectedVersion":0,"name":"X","unknown":1}),
+            json!({"expectedVersion":0,"name":"X","plan":"Gold Plan"}),
+            json!({"expectedVersion":0,"name":"X","entitlements":["a","a"]}),
+            json!({"expectedVersion":0,"name":"X","hosts":["a.com","A.com"]}),
+            json!({"expectedVersion":0,"name":"X","hosts":["not a host"]}),
+            json!({"expectedVersion":0,"name":"X","brand":{"primaryColor":"green"}}),
+            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"http://a.com/l.png"}}),
+            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"//evil.com/l.png"}}),
+            json!({"expectedVersion":0,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
+            json!({"expectedVersion":0,"name":"X\u{0007}"}),
+        ] {
+            assert!(tenant(bad.clone()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn school_input_needs_both_grades_in_range() {
+        let school = |v| serde_json::from_value::<SchoolInput>(v).ok().and_then(SchoolInput::validated);
+        assert!(school(json!({"name":"IISS","code":"IISS","gradeFrom":7,"gradeTo":9})).is_some());
+        assert!(school(json!({"name":"IISS"})).is_some());
+        for bad in [
+            json!({"name":"IISS","gradeFrom":7}),
+            json!({"name":"IISS","gradeFrom":9,"gradeTo":7}),
+            json!({"name":"IISS","gradeFrom":0,"gradeTo":14}),
+            json!({"name":"IISS","code":"iiss"}),
+            json!({"name":" "}),
+        ] {
+            assert!(school(bad.clone()).is_none(), "{bad}");
+        }
+    }
+}

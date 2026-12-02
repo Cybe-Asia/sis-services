@@ -1,0 +1,232 @@
+//! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
+//! tenant (and its schools) run one at a time; host and tenant-id uniqueness are also graph constraints.
+use super::model::{SchoolInput, Status, TenantInput};
+use crate::academic_staffing::repository::{refuse, unavailable, Failure};
+use axum::http::StatusCode;
+use neo4rs::{query, Graph, Query, Row, Txn};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
+    for statement in include_str!("../../migrations/0010_tenant_registry.cypher")
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        graph.run(query(statement)).await?;
+    }
+    Ok(())
+}
+
+fn conflict(code: &str) -> Failure {
+    refuse(StatusCode::CONFLICT, code, json!({}))
+}
+fn not_found() -> Failure {
+    refuse(StatusCode::NOT_FOUND, "TENANT_NOT_FOUND", json!({}))
+}
+
+#[derive(Deserialize)]
+struct SchoolRow {
+    school_id: String,
+    name: Option<String>,
+    code: Option<String>,
+    grade_from: Option<i64>,
+    grade_to: Option<i64>,
+    status: Option<String>,
+}
+
+const VIEW: &str = "OPTIONAL MATCH (t)-[:SERVES_HOST]->(h:TenantHost) WITH t, h ORDER BY h.host \
+WITH t, collect(h.host) AS hosts \
+OPTIONAL MATCH (s:School {tenant_id:t.tenant_id})-[:BELONGS_TO_TENANT]->(t) WITH t, hosts, s ORDER BY s.school_id \
+RETURN t.tenant_id AS tenant_id, t.name AS name, t.status AS status, t.plan AS plan, \
+coalesce(t.entitlements, []) AS entitlements, t.display_name AS display_name, t.logo_url AS logo_url, \
+t.primary_color AS primary_color, t.secondary_color AS secondary_color, t.accent_color AS accent_color, \
+t.version AS version, hosts, \
+collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
+code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
+
+fn view(row: &Row) -> Result<Value, Failure> {
+    let text = |k: &str| row.get::<Option<String>>(k).map_err(unavailable);
+    let schools: Vec<SchoolRow> = row.get("schools").map_err(unavailable)?;
+    Ok(json!({
+        "tenantId": row.get::<String>("tenant_id").map_err(unavailable)?,
+        "name": text("name")?,
+        "status": text("status")?,
+        "plan": text("plan")?,
+        "entitlements": row.get::<Vec<String>>("entitlements").map_err(unavailable)?,
+        "brand": {
+            "displayName": text("display_name")?,
+            "logoUrl": text("logo_url")?,
+            "primaryColor": text("primary_color")?,
+            "secondaryColor": text("secondary_color")?,
+            "accentColor": text("accent_color")?,
+        },
+        "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
+        "version": row.get::<i64>("version").map_err(unavailable)?,
+        "schools": schools.into_iter().map(|s| json!({
+            "schoolId": s.school_id, "name": s.name, "code": s.code,
+            "gradeFrom": s.grade_from, "gradeTo": s.grade_to, "status": s.status,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn one(graph: &Graph, q: Query) -> Result<Option<Value>, Failure> {
+    let mut rows = graph.execute(q).await.map_err(unavailable)?;
+    match rows.next().await.map_err(unavailable)? {
+        Some(row) => view(&row).map(Some),
+        None => Ok(None),
+    }
+}
+
+pub async fn by_id(graph: &Graph, tenant: &str) -> Result<Option<Value>, Failure> {
+    one(graph, query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) {VIEW}")).param("tenant", tenant)).await
+}
+
+pub async fn by_host(graph: &Graph, host: &str) -> Result<Option<Value>, Failure> {
+    let q = format!("MATCH (:TenantHost {{host:$host}})<-[:SERVES_HOST]-(t:Tenant) {VIEW}");
+    one(graph, query(&q).param("host", host)).await
+}
+
+async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {
+    let mut rows = tx.execute(q).await.map_err(unavailable)?;
+    let row = rows.next(&mut *tx).await.map_err(unavailable)?;
+    while rows.next(&mut *tx).await.map_err(unavailable)?.is_some() {}
+    Ok(row)
+}
+
+/// Runs `body` in one transaction; anything but `Ok` rolls back.
+async fn in_txn<F>(graph: &Graph, body: F) -> Result<(), Failure>
+where
+    F: for<'a> FnOnce(&'a mut Txn) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failure>> + Send + 'a>>,
+{
+    let mut tx = graph.start_txn().await.map_err(unavailable)?;
+    match body(&mut tx).await {
+        Ok(()) => tx.commit().await.map_err(unavailable),
+        Err(refused) => {
+            let _ = tx.rollback().await;
+            Err(refused)
+        }
+    }
+}
+
+/// Locks the tenant; returns its version and status, or `None` when it does not exist.
+async fn lock(tx: &mut Txn, tenant: &str) -> Result<Option<(i64, Option<Status>)>, Failure> {
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.write_lock=coalesce(t.write_lock,0)+1 RETURN t.version AS version, t.status AS status")
+        .param("tenant", tenant);
+    let Some(row) = first(tx, q).await? else { return Ok(None) };
+    let status: String = row.get("status").map_err(unavailable)?;
+    Ok(Some((row.get("version").map_err(unavailable)?, Status::parse(&status))))
+}
+
+/// Creates the tenant (`expectedVersion` 0, status `trial`) or replaces its fields. Hosts must be free.
+pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Result<(), Failure> {
+    let tenant = tenant.to_owned();
+    in_txn(graph, move |tx| {
+        Box::pin(async move {
+            if input.expected_version == 0 {
+                // MERGE on the unique id locks it; version 0 means this transaction made it.
+                let q = query("MERGE (t:Tenant {tenant_id:$tenant}) ON CREATE SET t.version=0, t.status='trial', t.created_at=datetime() RETURN t.version AS version")
+                    .param("tenant", tenant.as_str());
+                let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+                if row.get::<i64>("version").map_err(unavailable)? != 0 {
+                    return Err(conflict("TENANT_EXISTS"));
+                }
+            } else {
+                let (version, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+                if status == Some(Status::Archived) {
+                    return Err(conflict("TENANT_ARCHIVED"));
+                }
+                if version != input.expected_version {
+                    return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
+                }
+            }
+            // MERGE on the unique host locks each host before it is checked.
+            let taken = query("UNWIND $hosts AS host MERGE (h:TenantHost {host:host}) WITH h \
+                MATCH (h)<-[:SERVES_HOST]-(o:Tenant) WHERE o.tenant_id<>$tenant RETURN h.host AS host ORDER BY host")
+                .param("hosts", input.hosts.clone())
+                .param("tenant", tenant.as_str());
+            if let Some(row) = first(tx, taken).await? {
+                let host: String = row.get("host").map_err(unavailable)?;
+                return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
+            }
+            let b = &input.brand;
+            let write = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+                SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, t.display_name=$display_name, \
+                t.logo_url=$logo_url, t.primary_color=$primary, t.secondary_color=$secondary, t.accent_color=$accent, \
+                t.version=t.version+1, t.updated_at=datetime() \
+                WITH t OPTIONAL MATCH (t)-[r:SERVES_HOST]->(old:TenantHost) WHERE NOT old.host IN $hosts DELETE r, old \
+                WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {host:host}) MERGE (t)-[:SERVES_HOST]->(h)")
+                .param("tenant", tenant.as_str())
+                .param("name", input.name.clone())
+                .param("plan", input.plan.clone())
+                .param("entitlements", input.entitlements.clone())
+                .param("display_name", b.display_name.clone())
+                .param("logo_url", b.logo_url.clone())
+                .param("primary", b.primary_color.clone())
+                .param("secondary", b.secondary_color.clone())
+                .param("accent", b.accent_color.clone())
+                .param("hosts", input.hosts.clone());
+            tx.run(write).await.map_err(unavailable)
+        })
+    })
+    .await
+}
+
+/// Moves the tenant to `to` when the ADR allows it; asking for the current status again is a no-op.
+pub async fn set_status(graph: &Graph, tenant: &str, to: Status) -> Result<(), Failure> {
+    let tenant = tenant.to_owned();
+    in_txn(graph, move |tx| {
+        Box::pin(async move {
+            let (_, from) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+            let from = from.ok_or_else(|| unavailable(()))?;
+            if from == to {
+                return Ok(());
+            }
+            if !from.can_move_to(to) {
+                return Err(refuse(StatusCode::CONFLICT, "ILLEGAL_TRANSITION", json!({"from": from, "to": to})));
+            }
+            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.status=$to, t.status_changed_at=datetime(), t.version=t.version+1, t.updated_at=datetime()")
+                .param("tenant", tenant.as_str())
+                .param("to", to.as_str());
+            tx.run(q).await.map_err(unavailable)
+        })
+    })
+    .await
+}
+
+/// Creates or updates a school of the tenant. A school id already used under another tenant, or held by
+/// duplicate School nodes, is refused rather than merged.
+pub async fn save_school(graph: &Graph, tenant: &str, school: &str, input: SchoolInput) -> Result<(), Failure> {
+    let (tenant, school) = (tenant.to_owned(), school.to_owned());
+    in_txn(graph, move |tx| {
+        Box::pin(async move {
+            let (_, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+            if status == Some(Status::Archived) {
+                return Err(conflict("TENANT_ARCHIVED"));
+            }
+            let q = query("OPTIONAL MATCH (s:School {school_id:$school}) \
+                RETURN count(CASE WHEN s.tenant_id=$tenant THEN 1 END) AS mine, count(CASE WHEN s.tenant_id<>$tenant THEN 1 END) AS other")
+                .param("school", school.as_str())
+                .param("tenant", tenant.as_str());
+            let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+            if row.get::<i64>("other").map_err(unavailable)? > 0 {
+                return Err(conflict("SCHOOL_ID_TAKEN"));
+            }
+            if row.get::<i64>("mine").map_err(unavailable)? > 1 {
+                return Err(conflict("DUPLICATE_SCHOOL"));
+            }
+            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+                MERGE (s:School {tenant_id:$tenant, school_id:$school}) ON CREATE SET s.status='active', s.created_at=datetime() \
+                SET s.school_name=$name, s.school_code=$code, s.grade_from=$from, s.grade_to=$to, s.updated_at=datetime() \
+                MERGE (s)-[:BELONGS_TO_TENANT]->(t)")
+                .param("tenant", tenant.as_str())
+                .param("school", school.as_str())
+                .param("name", input.name.clone())
+                .param("code", input.code.clone())
+                .param("from", input.grade_from)
+                .param("to", input.grade_to);
+            tx.run(q).await.map_err(unavailable)
+        })
+    })
+    .await
+}

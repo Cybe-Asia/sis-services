@@ -46,6 +46,10 @@ pub struct AppConfig {
     pub safety_alert_link: Option<String>,
     /// `SHOP_INTERNAL_TOKEN` (>= 32 bytes): shop-services' token for Shop notes on the Parent board.
     pub shop_internal_token: Option<String>,
+    /// `TENANT_REGISTRY_ADMIN_TOKEN` (>= 32 bytes): platform writes to the tenant registry (ADR 0029, until T3).
+    pub tenant_registry_admin_token: Option<String>,
+    /// `TENANT_REGISTRY_READ_TOKEN` (>= 32 bytes): other services' reads of the tenant registry.
+    pub tenant_registry_read_token: Option<String>,
 }
 
 /// The object store this deployment names; `None` when any required `MINIO_*` value is missing or blank.
@@ -145,6 +149,8 @@ impl AppConfig {
                 .ok()
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
+            tenant_registry_admin_token: env::var("TENANT_REGISTRY_ADMIN_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+            tenant_registry_read_token: env::var("TENANT_REGISTRY_READ_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
         })
     }
 }
