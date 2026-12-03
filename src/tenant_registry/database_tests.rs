@@ -78,6 +78,7 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(iiec["brand"]["shortName"], "IIEC");
     assert_eq!(iiec["brand"]["letterhead"], json!({"lines":["IIEC SCHOOL","Admissions Office"]}));
     assert_eq!(iiec["brand"]["emailColour"], Value::Null, "IIEC keeps each email template's own colour");
+    assert_eq!(iiec["brand"]["contact"], json!({"phone":null,"email":null,"addressLines":[]}), "IIEC has no registry contact");
     assert_eq!(iiec["hosts"].as_array().unwrap().len(), 9);
     assert_eq!(
         iiec["schools"],
@@ -137,7 +138,10 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(created["brand"]["letterhead"], json!({"lines":[]}));
     assert_eq!(created["brand"]["shortName"], Value::Null);
     let brand = json!({"displayName":"Contoh","primaryColor":"#112233","shortName":"Contoh",
-        "letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"});
+        "letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344",
+        "contact":{"phone":"+62 21 555 0101","email":"keuangan@contoh.example.id","addressLines":["Jl. Contoh No. 1"]}});
+    assert_eq!(created["brand"]["contact"], json!({"phone":null,"email":null,"addressLines":[]}));
+    assert_eq!(code(create(admin(), json!({"expectedVersion":1,"name":"X","brand":{"contact":{"email":"x@y.id?bcc=z@w.id"}},"staffEmailDomains":["contoh.example.id"]})).await).0, 400);
     assert_eq!(code(create(admin(), json!({"expectedVersion":1,"name":"X","brand":{"shortName":"A".repeat(33)},"staffEmailDomains":["contoh.example.id"]})).await).0, 400);
     let steal_domain = json!({"expectedVersion":1,"name":"Yayasan Contoh","staffEmailDomains":["guru.contoh.example.id","iiec.school"]});
     assert_eq!(code(create(admin(), steal_domain).await), (409, "STAFF_EMAIL_DOMAIN_TAKEN".into()));
@@ -148,7 +152,8 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(by_domain("guru.contoh.example.id").await.unwrap()["tenantId"], "TENANT-002");
     assert_eq!(updated["version"], 2);
     assert_eq!(updated["brand"], json!({"displayName":"Contoh","logoUrl":null,"primaryColor":"#112233","secondaryColor":null,
-        "accentColor":null,"shortName":"Contoh","letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344"}));
+        "accentColor":null,"shortName":"Contoh","letterhead":{"lines":["YAYASAN CONTOH","Jl. Contoh 1"]},"emailColour":"#223344",
+        "contact":{"phone":"+62 21 555 0101","email":"keuangan@contoh.example.id","addressLines":["Jl. Contoh No. 1"]}}));
     assert_eq!(updated["hosts"], json!(["app.contoh.example.id"]));
     assert_eq!(updated["plan"], Value::Null);
     assert!(lookup("contoh.example.id").await.is_err(), "the dropped host is free again");

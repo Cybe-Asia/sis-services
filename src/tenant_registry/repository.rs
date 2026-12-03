@@ -48,6 +48,8 @@ RETURN t.tenant_id AS tenant_id, t.name AS name, t.status AS status, t.plan AS p
 coalesce(t.entitlements, []) AS entitlements, t.display_name AS display_name, t.logo_url AS logo_url, \
 t.primary_color AS primary_color, t.secondary_color AS secondary_color, t.accent_color AS accent_color, \
 t.short_name AS short_name, coalesce(t.letterhead_lines, []) AS letterhead_lines, t.email_colour AS email_colour, \
+t.contact_phone AS contact_phone, t.contact_email AS contact_email, \
+coalesce(t.contact_address_lines, []) AS contact_address_lines, \
 t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
@@ -70,6 +72,11 @@ fn view(row: &Row) -> Result<Value, Failure> {
             "shortName": text("short_name")?,
             "letterhead": {"lines": row.get::<Vec<String>>("letterhead_lines").map_err(unavailable)?},
             "emailColour": text("email_colour")?,
+            "contact": {
+                "phone": text("contact_phone")?,
+                "email": text("contact_email")?,
+                "addressLines": row.get::<Vec<String>>("contact_address_lines").map_err(unavailable)?,
+            },
         },
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
@@ -124,7 +131,8 @@ pub async fn by_staff_email_domain(graph: &Graph, domain: &str) -> Result<Option
 /// The brand fields both writes replace; pair with `brand_params`.
 const BRAND_SET: &str = "t.display_name=$display_name, t.logo_url=$logo_url, t.primary_color=$primary, \
     t.secondary_color=$secondary, t.accent_color=$accent, t.short_name=$short_name, \
-    t.letterhead_lines=$letterhead_lines, t.email_colour=$email_colour";
+    t.letterhead_lines=$letterhead_lines, t.email_colour=$email_colour, t.contact_phone=$contact_phone, \
+    t.contact_email=$contact_email, t.contact_address_lines=$contact_address_lines";
 
 fn brand_params(q: Query, b: &Brand) -> Query {
     q.param("display_name", b.display_name.clone())
@@ -135,6 +143,9 @@ fn brand_params(q: Query, b: &Brand) -> Query {
         .param("short_name", b.short_name.clone())
         .param("letterhead_lines", b.letterhead.lines.clone())
         .param("email_colour", b.email_colour.clone())
+        .param("contact_phone", b.contact.phone.clone())
+        .param("contact_email", b.contact.email.clone())
+        .param("contact_address_lines", b.contact.address_lines.clone())
 }
 
 async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {

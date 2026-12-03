@@ -97,6 +97,34 @@ pub struct Brand {
     /// Email ink and button colour; absent means consumers keep their own default.
     #[serde(default, rename = "emailColour")]
     pub email_colour: Option<String>,
+    /// Payer contact printed on invoices and receipts and named in school emails.
+    #[serde(default)]
+    pub contact: Contact,
+}
+
+/// Every field optional: phone and email each 1–120 characters, up to 2 address lines of 1–120 characters.
+#[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Contact {
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub address_lines: Vec<String>,
+}
+
+/// A plain address (`name@domain`): it also becomes a `mailto:` link, where `?` or `&` would add headers.
+fn email(value: &str) -> bool {
+    let mut parts = value.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"@._%+-".contains(&b))
 }
 
 /// Text lines of the printed letterhead (offer letter PDF), top to bottom: up to 5 lines of 1–120 characters.
@@ -174,6 +202,20 @@ impl Brand {
             return None;
         }
         let lines = self.letterhead.lines.iter().map(|l| text(l, 120)).collect::<Option<Vec<_>>>()?;
+        if self.contact.address_lines.len() > 2 {
+            return None;
+        }
+        let contact = Contact {
+            phone: match &self.contact.phone {
+                Some(p) => Some(text(p, 120)?),
+                None => None,
+            },
+            email: match &self.contact.email {
+                Some(e) => Some(text(e, 120).filter(|e| email(e))?),
+                None => None,
+            },
+            address_lines: self.contact.address_lines.iter().map(|l| text(l, 120)).collect::<Option<Vec<_>>>()?,
+        };
         let colours_ok = [&self.primary_color, &self.secondary_color, &self.accent_color, &self.email_colour]
             .iter()
             .all(|c| c.as_deref().is_none_or(colour));
@@ -181,6 +223,7 @@ impl Brand {
             display_name,
             short_name,
             letterhead: Letterhead { lines },
+            contact,
             ..self
         })
     }
@@ -339,6 +382,31 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),
         ] {
             assert!(profile(bad.clone()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn brand_contact_is_optional_and_bounded() {
+        let brand = |v| serde_json::from_value::<Brand>(v).ok().and_then(Brand::validated);
+        assert_eq!(brand(json!({})).unwrap().contact, Contact::default());
+        let ok = brand(json!({"contact":{"phone":" +62 21 555 0101 ","email":"keuangan@contoh.example.id",
+            "addressLines":["Jl. Contoh No. 1","Bandung 40111"]}})).unwrap();
+        assert_eq!(ok.contact.phone.as_deref(), Some("+62 21 555 0101"));
+        assert_eq!(ok.contact.address_lines.len(), 2);
+        assert!(brand(json!({"contact":{"email":"a.b+c@x.co"}})).is_some());
+        for bad in [
+            json!({"contact":{"email":"a@b@c.id"}}),
+            json!({"contact":{"email":"admisi@contoh.id?bcc=x@evil.test"}}),
+            json!({"contact":{"email":"no-at.example.id"}}),
+            json!({"contact":{"email":"a@localhost"}}),
+            json!({"contact":{"email":"@contoh.id"}}),
+            json!({"contact":{"phone":"1".repeat(121)}}),
+            json!({"contact":{"phone":" "}}),
+            json!({"contact":{"addressLines":["1","2","3"]}}),
+            json!({"contact":{"addressLines":["a\nb"]}}),
+            json!({"contact":{"fax":"1"}}),
+        ] {
+            assert!(brand(bad.clone()).is_none(), "{bad}");
         }
     }
 

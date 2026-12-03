@@ -28,6 +28,7 @@ The migration registers `TENANT-001` once, as status `active`:
 | short name | `IIEC` | admission-services offer email subject `IIEC \| Surat Penawaran…` and signature `Tim Admissions IIEC` (`offer_letter.rs`) |
 | letterhead lines | `IIEC SCHOOL`, `Admissions Office` | admission-services offer letter PDF header (`offer_letter_pdf.rs`) |
 | email colour | unset | IIEC's emails use three colours (`#0fb67a`, `#0b6e4f`, `#084d37`); any single value would change some of them |
+| contact | unset | IIEC's approved invoice stationery prints `admissions@iiec.school` while the generated layout prints another address; payment keeps IIEC's PDFs as they are without reading this field |
 | staff email domains | `iiec.school` | `GOOGLE_STAFF_DOMAIN` is not set in gitops (`hostinger/prod`, `lab/staging`), so Auth uses its default `iiec.school` (auth-services `src/config/config.rs`); same as `hostedDomain` in both Staff SSO client catalogs |
 | hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
 | plan, entitlements | empty | not defined before phase 1 |
@@ -82,7 +83,12 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
             "secondaryColor": "#…", "accentColor": "#…",
             "shortName": "YC",                       // 1–32 characters, the tenant (not the product, TWSI) in offer emails and OTP
             "letterhead": {"lines": ["YAYASAN CONTOH", "Admissions Office"]},  // ≤ 5 lines, each 1–120 characters
-            "emailColour": "#16273b"},               // email ink and button colour
+            "emailColour": "#16273b",                // email ink and button colour
+            "contact": {"phone": "+62 21 555 0101", "email": "keuangan@contoh.example.id",
+                        "addressLines": ["Jl. Contoh No. 1", "Bandung 40111"]}},
+                                                     // payer contact: phone and email 1–120 characters, email a plain
+                                                     // address (letters, digits, `._%+-`, one `@`, dotted domain), ≤ 2 address lines
+                                                     // of 1–120; printed on payment invoices/receipts, `contactEmail` in school emails
                                                      // every brand field optional; absent emailColour = consumer default
   "hosts": ["contoh.example.id"],            // up to 32 host names, lower-cased, no scheme or port
   "staffEmailDomains": ["contoh.example.id"] // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
@@ -151,7 +157,8 @@ unknown id, host or domain; the caller refuses the request. `200`:
   "tenantId": "TENANT-001", "name": "IIEC", "status": "active", "plan": null, "entitlements": [],
   "brand": {"displayName": "International Islamic Education Council", "logoUrl": "/brand/iiec-logo.png",
             "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a",
-            "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]}},
+            "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
+            "contact": {"phone": null, "email": null, "addressLines": []}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
