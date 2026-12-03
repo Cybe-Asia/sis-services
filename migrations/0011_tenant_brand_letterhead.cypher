@@ -8,4 +8,4 @@ MATCH (t:Tenant {tenant_id:'TENANT-001'}) WHERE t.brand_text_filled_at IS NULL
 SET t.short_name=coalesce(t.short_name, 'IIEC'),
   t.letterhead_lines=CASE WHEN size(coalesce(t.letterhead_lines, []))=0 THEN ['IIEC SCHOOL', 'Admissions Office']
     ELSE t.letterhead_lines END,
-  t.brand_text_filled_at=datetime(), t.version=t.version+1, t.updated_at=datetime()
+  t.brand_text_filled_at=datetime(), t.version=coalesce(t.version, 0)+1, t.updated_at=datetime()

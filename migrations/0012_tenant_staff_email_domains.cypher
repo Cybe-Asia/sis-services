@@ -10,4 +10,4 @@ MATCH (t:Tenant {tenant_id:'TENANT-001'}) WHERE NOT EXISTS { MATCH (t)-[:STAFF_E
 MERGE (d:TenantStaffEmailDomain {domain:'iiec.school'})
 WITH t, d WHERE NOT EXISTS { MATCH (d)<-[:STAFF_EMAIL_DOMAIN]-(:Tenant) }
 MERGE (t)-[:STAFF_EMAIL_DOMAIN]->(d)
-SET t.version=t.version+1, t.updated_at=datetime()
+SET t.version=coalesce(t.version, 0)+1, t.updated_at=datetime()

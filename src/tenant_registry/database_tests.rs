@@ -238,3 +238,29 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(filled["version"], edited["version"].as_i64().unwrap() + 1);
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn registry_migration_registers_a_tenant_node_an_older_seed_created() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert_eq!(uri, BOLT);
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+    // As school-staging had it on 2026-12-03: created by an older seed, no version, name or hosts.
+    g.run(query(
+        "CREATE(:Tenant {tenant_id:'TENANT-001',tenant_code:'IIEC',tenant_name:'IIEC Foundation',status:'active',created_at:datetime('2026-04-27T08:54:08Z')}) \
+         CREATE(:School {school_id:'SCH-IISS',tenant_id:'TENANT-001',status:'active'})",
+    ))
+    .await
+    .unwrap();
+    init(&g).await.unwrap();
+    init(&g).await.unwrap();
+    let Json(t) = get_tenant(State(state(&g)), read(), Path("TENANT-001".into())).await.unwrap();
+    assert_eq!((t["name"].as_str(), t["status"].as_str()), (Some("IIEC"), Some("active")));
+    assert_eq!(t["hosts"].as_array().unwrap().len(), 9);
+    assert_eq!(t["staffEmailDomains"], json!(["iiec.school"]));
+    assert_eq!(t["brand"]["shortName"], "IIEC");
+    assert_eq!(t["brand"]["emailColour"], Value::Null);
+    assert!(t["version"].as_i64().unwrap() >= 1, "a version, so the platform API can update it");
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+}

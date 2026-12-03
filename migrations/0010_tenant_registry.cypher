@@ -5,14 +5,16 @@ CREATE CONSTRAINT tenant_host_unique IF NOT EXISTS FOR (h:TenantHost) REQUIRE h.
 // TENANT-001 is IIEC. Values come from source: name and logo from admission-services branded_email.rs, colours
 // from the parent portal's default theme, hosts from the gitops ingresses (hostinger/prod and the staging lab).
 // Plan and entitlements stay empty until phase 1 defines them. Registered once: later edits through the platform
-// API are never overwritten here.
+// API are never overwritten here. A Tenant node an older seed created (tenant_code/tenant_name, no version, found
+// on school-staging 2026-12-03) is registered the same way, keeping every value it already has.
 MERGE (t:Tenant {tenant_id:'TENANT-001'})
-  ON CREATE SET t.version=0, t.status='active', t.name='IIEC',
-    t.display_name='International Islamic Education Council', t.logo_url='/brand/iiec-logo.png',
-    t.primary_color='#0b6e4f', t.secondary_color='#2b4162', t.accent_color='#e1c15a',
-    t.entitlements=[], t.created_at=datetime(), t.updated_at=datetime()
-WITH t WHERE t.version=0
-SET t.version=1
+  ON CREATE SET t.version=0, t.created_at=datetime()
+WITH t WHERE coalesce(t.version, 0)=0
+SET t.version=1, t.status=coalesce(t.status, 'active'), t.name=coalesce(t.name, 'IIEC'),
+  t.display_name=coalesce(t.display_name, 'International Islamic Education Council'),
+  t.logo_url=coalesce(t.logo_url, '/brand/iiec-logo.png'), t.primary_color=coalesce(t.primary_color, '#0b6e4f'),
+  t.secondary_color=coalesce(t.secondary_color, '#2b4162'), t.accent_color=coalesce(t.accent_color, '#e1c15a'),
+  t.entitlements=coalesce(t.entitlements, []), t.created_at=coalesce(t.created_at, datetime()), t.updated_at=datetime()
 WITH t
 UNWIND ['parent.twsi.school','portal.twsi.school','staff.twsi.school','elearning.twsi.school',
   'parent-staging.twsi.school','teacher-staging.twsi.school','staff-staging.twsi.school',
