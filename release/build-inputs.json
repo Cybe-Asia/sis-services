@@ -59,7 +59,7 @@
     "src/education_calendar/repository/database_tests.rs": "aac25520c08d8fff01215fae297c57b10221fbc1ff9245e1419ad25424dfd17c",
     "src/education_calendar/window.rs": "30289085c07aa851e383749a7faa816855fcfe136acc3352580a5bfee7b4ee62",
     "src/enrollment_handover/auth.rs": "174c2d680e25553885102bd0cc1f336b54a4a21c8e31e99cdb9fe1248037a4f4",
-    "src/enrollment_handover/billing.rs": "6df8263a3887391c5d9722693eae8414c8d2393da272098c0ae153454d74d0d9",
+    "src/enrollment_handover/billing.rs": "d60c069951cdda541db13c2cd1a1cc85eeb7b311efd853e38e0294bf86c9a8a0",
     "src/enrollment_handover/context.rs": "e612f5eb6f57239ef578c964555de2117476ac26c2b682ac93772a989b41ad81",
     "src/enrollment_handover/create.cypher": "6f343a892b2cd6b8a62f694b430c8e0f6a9d8bd8a7d5c684d900ffefae97840d",
     "src/enrollment_handover/current.cypher": "7c624adb03c1a3142ad0c36f272dfdb05c4b3266ecd2528084f2d6fec92bf29a",
