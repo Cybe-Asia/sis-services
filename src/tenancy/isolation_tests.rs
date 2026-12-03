@@ -167,6 +167,21 @@ async fn checks(g: &Graph, t: &Two) {
     assert_eq!(saved["brand"]["shortName"], "YB");
     assert_eq!(saved["brand"]["letterhead"]["lines"], serde_json::json!(["YAYASAN B"]));
     assert_eq!(saved["brand"]["emailColour"], "#0a0b0c");
+    // Logo upload audit: the same Owner rule, so another tenant's Owner and school-scoped staff get 404.
+    assert_eq!(code(registry::record_logo(g, &owner_b, LEGACY_TENANT_ID, "logo-1").await), 404);
+    assert_eq!(code(registry::record_logo(g, &legacy, &t.tenant_b, "logo-1").await), 404);
+    assert_eq!(code(registry::record_logo(g, &admin_b, &t.tenant_b, "logo-1").await), 404);
+    registry::record_logo(g, &owner_b, &t.tenant_b, "logo-1").await.unwrap();
     g.run(query("MATCH(t:Tenant {tenant_id:$tb}) SET t.status='suspended'").param("tb", t.tenant_b.as_str())).await.unwrap();
     assert_eq!(code(registry::save_profile(g, &owner_b, &t.tenant_b, profile(2)).await), 409, "suspended is read-only");
+    assert_eq!(code(registry::record_logo(g, &owner_b, &t.tenant_b, "logo-2").await), 409);
+    let mut rows = g
+        .execute(query("MATCH(l:TenantLogo)-[:LOGO_OF]->(:Tenant {tenant_id:$tb}) RETURN l.uploaded_by_staff_member_id AS by")
+            .param("tb", t.tenant_b.as_str()))
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().expect("one audit entry");
+    assert_eq!(row.get::<String>("by").unwrap(), owner_b.staff);
+    assert!(rows.next().await.unwrap().is_none());
+    g.run(query("MATCH(l:TenantLogo {tenant_id:$tb}) DETACH DELETE l").param("tb", t.tenant_b.as_str())).await.unwrap();
 }

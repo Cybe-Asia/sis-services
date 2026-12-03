@@ -119,6 +119,23 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
   (the domains decide who can sign in): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
+### Logo upload
+
+- `POST /api/v1/sis-service/admin/tenants/{tenantId}/profile/logo` (same credential and Owner rule as the profile):
+  the body is the picture, `Content-Type` `image/png`, `image/webp` or `image/jpeg`, at most 2 MiB, 32–4096 px per
+  side. SVG answers `415 LOGO_TYPE_NOT_ALLOWED` (refused, not sanitised: it can carry script and the offer letter
+  PDF embeds raster logos only). The picture is decoded and written again as a PNG of at most 512 px per side
+  (transparency kept, metadata dropped, ≤ 1 MiB) under `sis/tenant-logos/{tenantId}/{logoId}.png` in the `MINIO_*`
+  bucket article covers use. Answers `{"logoUrl": "<TENANT_LOGO_PUBLIC_ORIGIN>/api/v1/sis-service/tenant-logos/{tenantId}/{logoId}.png"}`;
+  the Owner then saves it as `brand.logoUrl` with the profile PUT. Each upload records
+  `(:TenantLogo {logo_id, tenant_id, uploaded_by_staff_member_id, uploaded_at})-[:LOGO_OF]->(:Tenant)` (audit) and logs
+  tenant, staff id and logo id. `400 INVALID_LOGO` (not a readable picture), `413 LOGO_TOO_LARGE`,
+  `409 TENANT_NOT_ACTIVE`, `404 TENANT_NOT_FOUND` (not this tenant's Owner), `503 LOGO_STORAGE_UNAVAILABLE` while
+  `MINIO_*` or `TENANT_LOGO_PUBLIC_ORIGIN` (a plain `https://host` origin that routes `/api/v1/sis-service` to SIS)
+  is unset.
+- `GET /api/v1/sis-service/tenant-logos/{tenantId}/{logoId}.png`: public, no token (logos appear on sign-in pages and
+  in emails). `Cache-Control: public, max-age=31536000, immutable`: a new upload gets a new id. Unknown → `404`.
+
 ## Read API (other services)
 
 - `GET /api/v1/sis-service/internal/tenants/{tenantId}`

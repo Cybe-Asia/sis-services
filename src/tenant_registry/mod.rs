@@ -5,14 +5,17 @@ use crate::config::config::AppConfig;
 use crate::school_portal::auth::internal_token;
 use crate::AppState;
 use axum::{
-    extract::{rejection::JsonRejection, rejection::QueryRejection, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    body::Bytes,
+    extract::{rejection::BytesRejection, rejection::JsonRejection, rejection::QueryRejection, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub mod logo;
 pub mod model;
 pub mod repository;
 
@@ -170,8 +173,70 @@ async fn put_profile(
     repository::owner_profile(&state.graph, &actor, &tenant).await?.map(Json).ok_or_else(not_found)
 }
 
+fn logo_refused(status: StatusCode, code: &str) -> Failure {
+    refuse(status, code, json!({}))
+}
+
+/// The tenant's Owner uploads a logo (body = the picture, `Content-Type` PNG, WebP or JPEG; SVG answers 415). Answers
+/// `{"logoUrl"}` for the Owner to save as `brand.logoUrl`; another tenant's id answers 404 like an unknown one.
+async fn upload_logo(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Value>, Failure> {
+    let actor = staff(&state, &h).await?;
+    tenant_id(&tenant)?;
+    let kind = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if !logo::UPLOAD_TYPES.contains(&kind.as_str()) {
+        return Err(logo_refused(StatusCode::UNSUPPORTED_MEDIA_TYPE, "LOGO_TYPE_NOT_ALLOWED"));
+    }
+    let source = body.map_err(|_| logo_refused(StatusCode::PAYLOAD_TOO_LARGE, "LOGO_TOO_LARGE"))?;
+    // Owner first, so nobody else can write to the store or learn anything about the tenant.
+    repository::owner_profile(&state.graph, &actor, &tenant).await?.ok_or_else(not_found)?;
+    let store = crate::school_articles::cover::store(&state.config);
+    let (Some(store), Some(origin)) = (store, state.config.tenant_logo_public_origin.as_deref()) else {
+        return Err(logo_refused(StatusCode::SERVICE_UNAVAILABLE, "LOGO_STORAGE_UNAVAILABLE"));
+    };
+    let stored = tokio::task::spawn_blocking(move || logo::normalize(&source))
+        .await
+        .map_err(|_| logo_refused(StatusCode::SERVICE_UNAVAILABLE, "LOGO_STORAGE_UNAVAILABLE"))?
+        .ok_or_else(|| logo_refused(StatusCode::BAD_REQUEST, "INVALID_LOGO"))?;
+    let id = logo::new_id();
+    store
+        .put_as(&logo::object_key(&tenant, &id), stored, "image/png")
+        .await
+        .map_err(|_| logo_refused(StatusCode::SERVICE_UNAVAILABLE, "LOGO_STORAGE_UNAVAILABLE"))?;
+    repository::record_logo(&state.graph, &actor, &tenant, &id).await?;
+    tracing::info!(tenant = %tenant, staff = %actor.staff, logo = %id, "tenant logo uploaded");
+    Ok(Json(json!({"logoUrl": logo::public_url(origin, &tenant, &id)})))
+}
+
+/// A stored logo, public (it appears on sign-in pages and in emails). Each upload has its own id, so it never changes.
+async fn get_logo(State(state): State<AppState>, Path((tenant, file)): Path<(String, String)>) -> Result<Response, Failure> {
+    let missing = || logo_refused(StatusCode::NOT_FOUND, "LOGO_NOT_FOUND");
+    let id = logo::id_of(&file).filter(|_| registry_id(&tenant)).ok_or_else(missing)?;
+    let store = crate::school_articles::cover::store(&state.config)
+        .ok_or_else(|| logo_refused(StatusCode::SERVICE_UNAVAILABLE, "LOGO_STORAGE_UNAVAILABLE"))?;
+    let bytes = store.get_bounded(&logo::object_key(&tenant, id), logo::STORED_MAX_BYTES).await.map_err(|_| missing())?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 pub fn router() -> Router<AppState> {
+    let logos = Router::new()
+        .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile/logo", post(upload_logo))
+        .layer(axum::extract::DefaultBodyLimit::max(logo::UPLOAD_MAX_BYTES));
     Router::new()
+        .route("/api/v1/sis-service/tenant-logos/:tenant_id/:file", get(get_logo))
         .route("/api/v1/sis-service/platform/tenants", get(list_tenants))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
@@ -180,6 +245,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
         .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile", get(get_profile).put(put_profile))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+        .merge(logos)
 }
 
 #[cfg(test)]

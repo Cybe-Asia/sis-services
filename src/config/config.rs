@@ -50,6 +50,9 @@ pub struct AppConfig {
     pub tenant_registry_admin_token: Option<String>,
     /// `TENANT_REGISTRY_READ_TOKEN` (>= 32 bytes): other services' reads of the tenant registry.
     pub tenant_registry_read_token: Option<String>,
+    /// `TENANT_LOGO_PUBLIC_ORIGIN`: the public https origin that routes `/api/v1/sis-service` here; tenant logo URLs
+    /// are built on it. Unset (or not https) refuses logo uploads with 503.
+    pub tenant_logo_public_origin: Option<String>,
 }
 
 /// The object store this deployment names; `None` when any required `MINIO_*` value is missing or blank.
@@ -151,12 +154,31 @@ impl AppConfig {
                 .filter(|v| !v.is_empty()),
             tenant_registry_admin_token: env::var("TENANT_REGISTRY_ADMIN_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
             tenant_registry_read_token: env::var("TENANT_REGISTRY_READ_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+            tenant_logo_public_origin: public_origin(env::var("TENANT_LOGO_PUBLIC_ORIGIN").ok()),
         })
     }
 }
 
+/// An https origin without path, query or credentials, as `https://host[:port]`; anything else is `None`.
+fn public_origin(raw: Option<String>) -> Option<String> {
+    let url = reqwest::Url::parse(raw?.trim()).ok()?;
+    let plain = url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty()
+        && url.password().is_none() && url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+    plain.then(|| url.origin().ascii_serialization())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_logo_origin_is_a_plain_https_origin() {
+        let origin = |v: &str| super::public_origin(Some(v.into()));
+        assert_eq!(origin(" https://api.twsi.school/ ").as_deref(), Some("https://api.twsi.school"));
+        for bad in ["http://api.twsi.school", "https://api.twsi.school/x", "https://u:p@a.test", "api.twsi.school", ""] {
+            assert!(origin(bad).is_none(), "{bad}");
+        }
+        assert!(super::public_origin(None).is_none());
+    }
+
     #[test]
     fn a_configured_trust_anchor_that_cannot_be_read_stops_start_up() {
         // Unique names: no other test reads them.

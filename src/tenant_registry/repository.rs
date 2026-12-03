@@ -317,6 +317,30 @@ fn owner_check(actor: &AdminActor, tenant: &str) -> Query {
         .param("tenant", tenant)
 }
 
+/// Records one logo upload (who, when, which stored object) as the audit entry, after the same Owner and status
+/// checks as a profile save. The Owner then saves the URL as `brand.logoUrl` through the profile.
+pub async fn record_logo(graph: &Graph, actor: &AdminActor, tenant: &str, logo: &str) -> Result<(), Failure> {
+    let (tenant, logo) = (tenant.to_owned(), logo.to_owned());
+    let actor = (actor.subject.clone(), actor.staff.clone(), actor.expires);
+    in_txn(graph, move |tx| {
+        Box::pin(async move {
+            let actor = AdminActor { subject: actor.0, staff: actor.1, expires: actor.2 };
+            let (_, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+            first(tx, owner_check(&actor, &tenant)).await?.ok_or_else(not_found)?;
+            if !matches!(status, Some(Status::Trial | Status::Active)) {
+                return Err(conflict("TENANT_NOT_ACTIVE"));
+            }
+            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) CREATE (:TenantLogo {logo_id:$logo, tenant_id:$tenant, \
+                uploaded_by_staff_member_id:$actor, uploaded_at:datetime()})-[:LOGO_OF]->(t)")
+                .param("tenant", tenant.as_str())
+                .param("logo", logo.as_str())
+                .param("actor", actor.staff.as_str());
+            tx.run(q).await.map_err(unavailable)
+        })
+    })
+    .await
+}
+
 /// The tenant as its own Owner reads it; `None` (404) for an unknown tenant or one the caller does not own,
 /// so another tenant's id reveals nothing.
 pub async fn owner_profile(graph: &Graph, actor: &AdminActor, tenant: &str) -> Result<Option<Value>, Failure> {
