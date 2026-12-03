@@ -27,7 +27,7 @@ The migration registers `TENANT-001` once, as status `active`:
 | colours | `#0b6e4f`, `#2b4162`, `#e1c15a` | parent portal default theme (`globals.css`) |
 | short name | `IIEC` | admission-services offer email subject `IIEC \| Surat Penawaran…` and signature `Tim Admissions IIEC` (`offer_letter.rs`) |
 | letterhead lines | `IIEC SCHOOL`, `Admissions Office` | admission-services offer letter PDF header (`offer_letter_pdf.rs`) |
-| email colour | `#16273b` | admission-services `branded_email.rs` (ink and button colour) |
+| email colour | unset | IIEC's emails use three colours (`#0fb67a`, `#0b6e4f`, `#084d37`); any single value would change some of them |
 | staff email domains | `iiec.school` | `GOOGLE_STAFF_DOMAIN` is not set in gitops (`hostinger/prod`, `lab/staging`), so Auth uses its default `iiec.school` (auth-services `src/config/config.rs`); same as `hostedDomain` in both Staff SSO client catalogs |
 | hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
 | plan, entitlements | empty | not defined before phase 1 |
@@ -35,7 +35,7 @@ The migration registers `TENANT-001` once, as status `active`:
 Every `School {tenant_id:'TENANT-001'}` is linked to it at each start-up. `SCH-IISS` (IISS, grades 7–9) and
 `SCH-IIHS` (IIHS, grades 10–12) get their code, name and grades where those are empty (payment-services seed names,
 `LEARNING_SCHOOLS`). Once registered, the tenant row and its hosts are never rewritten by the migration, so edits
-through the API survive restarts. `0011` fills short name, letterhead and email colour of TENANT-001 where they are
+through the API survive restarts. `0011` fills short name and letterhead of TENANT-001 where they are
 empty, once (`brand_text_filled_at`), and raises `version` by one; a field later cleared through the API stays clear.
 `0012` adds `iiec.school` to TENANT-001 only while it has no staff email domain and no other tenant owns it, and
 raises `version` by one; an edit through the platform API is never overwritten.
@@ -80,7 +80,7 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
   "entitlements": ["learning", "shop"],      // up to 64 unique lower-case keys
   "brand": {"displayName": "…", "logoUrl": "https://… or /path", "primaryColor": "#112233",
             "secondaryColor": "#…", "accentColor": "#…",
-            "shortName": "YC",                       // 1–32 characters, email subjects and signatures
+            "shortName": "YC",                       // 1–32 characters, the tenant (not the product, TWSI) in offer emails and OTP
             "letterhead": {"lines": ["YAYASAN CONTOH", "Admissions Office"]},  // ≤ 5 lines, each 1–120 characters
             "emailColour": "#16273b"},               // email ink and button colour
                                                      // every brand field optional; absent emailColour = consumer default
@@ -134,8 +134,7 @@ unknown id, host or domain; the caller refuses the request. `200`:
   "tenantId": "TENANT-001", "name": "IIEC", "status": "active", "plan": null, "entitlements": [],
   "brand": {"displayName": "International Islamic Education Council", "logoUrl": "/brand/iiec-logo.png",
             "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a",
-            "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
-            "emailColour": "#16273b"},
+            "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]

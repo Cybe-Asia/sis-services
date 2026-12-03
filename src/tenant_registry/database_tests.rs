@@ -77,7 +77,7 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(iiec["brand"]["logoUrl"], "/brand/iiec-logo.png");
     assert_eq!(iiec["brand"]["shortName"], "IIEC");
     assert_eq!(iiec["brand"]["letterhead"], json!({"lines":["IIEC SCHOOL","Admissions Office"]}));
-    assert_eq!(iiec["brand"]["emailColour"], "#16273b");
+    assert_eq!(iiec["brand"]["emailColour"], Value::Null, "IIEC keeps each email template's own colour");
     assert_eq!(iiec["hosts"].as_array().unwrap().len(), 9);
     assert_eq!(
         iiec["schools"],
@@ -235,7 +235,6 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     let Json(filled) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
     assert_eq!(filled["brand"]["shortName"], "IIEC Kustom");
     assert_eq!(filled["brand"]["letterhead"]["lines"], json!(["IIEC SCHOOL","Admissions Office"]));
-    assert_eq!(filled["brand"]["emailColour"], "#16273b");
     assert_eq!(filled["version"], edited["version"].as_i64().unwrap() + 1);
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }
