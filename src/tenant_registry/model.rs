@@ -33,6 +33,10 @@ impl Status {
     }
 }
 
+/// Module keys a tenant's `entitlements` may name (ADR 0029 Decision 9, `docs/TENANT_REGISTRY.md`). An empty list means
+/// every module; a non-empty list enables only the listed ones, so an unknown key is refused rather than stored.
+pub const MODULES: [&str; 7] = ["admissions", "school_billing", "shop", "messaging", "learning", "live_class", "ai_assistant"];
+
 /// Tenant and school ids: upper-case letters, digits and hyphens, as `TENANT-001` and `SCH-IISS`.
 pub fn registry_id(value: &str) -> bool {
     (3..=64).contains(&value.len())
@@ -164,7 +168,7 @@ impl TenantInput {
         let unique = |items: &[String]| items.iter().collect::<BTreeSet<_>>().len() == items.len();
         if self.expected_version < 0
             || self.entitlements.len() > 64
-            || !self.entitlements.iter().all(|e| key(e))
+            || !self.entitlements.iter().all(|e| MODULES.contains(&e.as_str()))
             || !unique(&self.entitlements)
             || self.hosts.len() > 32
         {
@@ -352,7 +356,8 @@ mod tests {
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":-1,"name":"X"}),
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","unknown":1}),
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","plan":"Gold Plan"}),
-            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","entitlements":["a","a"]}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","entitlements":["shop","shop"]}),
+            json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","entitlements":["payments"]}),
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","hosts":["a.com","A.com"]}),
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","hosts":["not a host"]}),
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X","brand":{"primaryColor":"green"}}),

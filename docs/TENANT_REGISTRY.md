@@ -31,7 +31,7 @@ The migration registers `TENANT-001` once, as status `active`:
 | contact | unset | IIEC's approved invoice stationery prints `admissions@iiec.school` while the generated layout prints another address; payment keeps IIEC's PDFs as they are without reading this field |
 | staff email domains | `iiec.school` | `GOOGLE_STAFF_DOMAIN` is not set in gitops (`hostinger/prod`, `lab/staging`), so Auth uses its default `iiec.school` (auth-services `src/config/config.rs`); same as `hostedDomain` in both Staff SSO client catalogs |
 | hosts | `parent`, `portal`, `staff`, `elearning`, `parent-staging`, `teacher-staging`, `staff-staging`, `shop-staging`, `lms-staging` `.twsi.school` | gitops ingresses (`hostinger/prod`, staging lab) |
-| plan, entitlements | empty | not defined before phase 1 |
+| plan, entitlements | empty | empty entitlements = every module, so IIEC keeps everything |
 
 Every `School {tenant_id:'TENANT-001'}` is linked to it at each start-up. `SCH-IISS` (IISS, grades 7–9) and
 `SCH-IIHS` (IIHS, grades 10–12) get their code, name and grades where those are empty (payment-services seed names,
@@ -61,6 +61,27 @@ ingress.
 Errors are `{"error":{"code":"…"}}`. Invalid ids, bodies or unknown fields answer `400 INVALID_INPUT`. Every write
 answers the tenant as read below.
 
+### Module entitlements (ADR 0029 Decision 9)
+
+| Key | Module | Refused by (`403 {"error":{"code":"module_disabled","module":"<key>"}}`) |
+| --- | --- | --- |
+| `admissions` | leads, EOI, tests, offers, application-fee and offer payments | admission-services; payment-services admission payment routes |
+| `school_billing` | school invoices and school-fee billing (SPP) | payment-services `school-invoices`, `school-billing` routes |
+| `shop` | School Shop | shop-services |
+| `messaging` | homeroom messaging | messaging-services |
+| `learning` | DS LMS | not enforced yet (learning-api) |
+| `live_class` | live classes and webinars | not enforced yet (learning-api) |
+| `ai_assistant` | AI assistant | not enforced yet (ai-services) |
+
+- `[]` (or no list) means **every module**: TENANT-001 keeps everything. A non-empty list enables only the listed keys.
+- The platform PUT refuses an unknown key (`400 INVALID_INPUT`), so a typo can never switch every other module off.
+- Each service reads the list from its cached registry read (≤ 60 s), so a change lands within a minute.
+- Always open, whatever the list: health checks, internal service-to-service routes, payment provider webhooks, and
+  payment's bank account settings (`/payments/admin/methods`, shared by admissions and school billing).
+- A change of the list writes `(:TenantRegistryAudit {id, tenant_id, action:'entitlements.changed', before, after,
+  actor, at})` in the same transaction. `actor` is the optional `X-Platform-Actor` header of the platform PUT (the
+  operator the Platform Console's server session names, ≤ 200 characters), else `platform-token`.
+
 ### `GET /api/v1/sis-service/platform/tenants?limit=25&cursor=`
 
 For the Platform Console list (platform token only; the read token answers `401`). Tenants ordered by `tenantId`,
@@ -78,7 +99,7 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
   "expectedVersion": 0,
   "name": "Yayasan Contoh",                 // 1–200 characters
   "plan": "standard",                        // optional, lower-case key
-  "entitlements": ["learning", "shop"],      // up to 64 unique lower-case keys
+  "entitlements": ["learning", "shop"],      // unique module keys (below); [] = every module
   "brand": {"displayName": "…", "logoUrl": "https://… or /path", "primaryColor": "#112233",
             "secondaryColor": "#…", "accentColor": "#…",
             "shortName": "YC",                       // 1–32 characters, the tenant (not the product, TWSI) in offer emails and OTP

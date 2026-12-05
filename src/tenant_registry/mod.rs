@@ -116,7 +116,13 @@ async fn put_tenant(
     platform(&state.config, &h)?;
     tenant_id(&tenant)?;
     let Json(input) = body.map_err(|_| invalid())?;
-    repository::save_tenant(&state.graph, &tenant, input.validated().ok_or_else(invalid)?).await?;
+    // Who changed the tenant: the operator the Console's server session names; the platform token is the trust here.
+    let actor = h.get("x-platform-actor").and_then(|v| v.to_str().ok()).map(str::trim).filter(|a| !a.is_empty());
+    if actor.is_some_and(|a| a.chars().count() > 200 || a.chars().any(char::is_control)) {
+        return Err(invalid());
+    }
+    let input = input.validated().ok_or_else(invalid)?;
+    repository::save_tenant(&state.graph, &tenant, input, actor.map(str::to_owned)).await?;
     found(&state, &tenant).await
 }
 

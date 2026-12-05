@@ -200,7 +200,9 @@ async fn claim(tx: &mut Txn, tenant: &str, owned: Owned, values: &[String]) -> R
 }
 
 /// Creates the tenant (`expectedVersion` 0, status `trial`) or replaces its fields. Hosts must be free.
-pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Result<(), Failure> {
+/// A change of `entitlements` writes a `TenantRegistryAudit` entry naming `actor` (the operator the Platform Console
+/// names in `X-Platform-Actor`; `None` = the bare platform token) in the same transaction.
+pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor: Option<String>) -> Result<(), Failure> {
     let tenant = tenant.to_owned();
     in_txn(graph, move |tx| {
         Box::pin(async move {
@@ -220,6 +222,20 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput) -> Res
                 if version != input.expected_version {
                     return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
                 }
+            }
+            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) RETURN coalesce(t.entitlements, []) AS before")
+                .param("tenant", tenant.as_str());
+            let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+            let before: Vec<String> = row.get("before").map_err(unavailable)?;
+            let sorted = |list: &[String]| list.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+            if sorted(&before) != sorted(&input.entitlements) {
+                let audit = query("CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'entitlements.changed', \
+                    before:$before, after:$after, actor:$actor, at:datetime()})")
+                    .param("tenant", tenant.as_str())
+                    .param("before", before)
+                    .param("after", input.entitlements.clone())
+                    .param("actor", actor.clone().unwrap_or_else(|| "platform-token".into()));
+                tx.run(audit).await.map_err(unavailable)?;
             }
             if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
                 return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));

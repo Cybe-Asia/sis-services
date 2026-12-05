@@ -269,3 +269,64 @@ async fn registry_migration_registers_a_tenant_node_an_older_seed_created() {
     assert!(t["version"].as_i64().unwrap() >= 1, "a version, so the platform API can update it");
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }
+
+/// ADR 0029 Decision 9: a change of `entitlements` is audited with the operator; an unknown key or a bad actor is
+/// refused; a save that keeps the list writes no entry. Touches only its own tenant, so any disposable graph works.
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn an_entitlements_change_is_audited_with_its_operator() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or("parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", password).await.unwrap();
+    let s = state(&g);
+    let k = uuid::Uuid::new_v4().simple().to_string()[..12].to_uppercase();
+    let tenant = format!("TENANT-E{k}");
+    let domain = format!("e{}.example.id", k.to_lowercase());
+    let put = |actor: Option<&str>, v: Value| {
+        let mut h = admin();
+        if let Some(actor) = actor {
+            h.insert("x-platform-actor", HeaderValue::from_str(actor).unwrap());
+        }
+        put_tenant(State(s.clone()), h, Path(tenant.clone()), tenant_body(v))
+    };
+    let body = |version: i64, modules: Value| {
+        json!({"expectedVersion": version, "name": "Yayasan E", "entitlements": modules, "staffEmailDomains": [domain]})
+    };
+    let audits = || async {
+        let mut rows = g
+            .execute(
+                query("MATCH (a:TenantRegistryAudit {tenant_id:$t}) RETURN a.before AS b, a.after AS f, a.actor AS who ORDER BY a.at")
+                    .param("t", tenant.as_str()),
+            )
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            out.push((row.get::<Vec<String>>("b").unwrap(), row.get::<Vec<String>>("f").unwrap(), row.get::<String>("who").unwrap()));
+        }
+        out
+    };
+    let Json(created) = put(None, body(0, json!([]))).await.unwrap();
+    assert!(audits().await.is_empty(), "creating with every module changes nothing");
+    let Json(limited) = put(Some("op@cybe.tech"), body(created["version"].as_i64().unwrap(), json!(["shop", "admissions"]))).await.unwrap();
+    assert_eq!(audits().await, [(vec![], vec!["shop".into(), "admissions".into()], "op@cybe.tech".into())]);
+    // Same list in another order: no new entry.
+    let Json(same) = put(Some("op@cybe.tech"), body(limited["version"].as_i64().unwrap(), json!(["admissions", "shop"]))).await.unwrap();
+    assert_eq!(audits().await.len(), 1);
+    // Unknown keys and an over-long actor are refused, and nothing is written.
+    let version = same["version"].as_i64().unwrap();
+    assert_eq!(code(put(Some("op@cybe.tech"), body(version, json!(["payments"]))).await), (400, "INVALID_INPUT".into()));
+    assert_eq!(code(put(Some(&"o".repeat(201)), body(version, json!([]))).await), (400, "INVALID_INPUT".into()));
+    // Back to every module, through the bare platform token.
+    let _ = put(None, body(version, json!([]))).await.unwrap();
+    let all = audits().await;
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], (vec!["admissions".into(), "shop".into()], vec![], "platform-token".into()));
+    g.run(
+        query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d DETACH DELETE n")
+            .param("t", tenant.as_str())
+            .param("d", domain.as_str()),
+    )
+    .await
+    .unwrap();
+}
