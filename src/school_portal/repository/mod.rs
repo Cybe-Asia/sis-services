@@ -6,9 +6,10 @@ const HOMEROOM: &str = "coalesce(sec.homeroom_staff_member_id=t.id,false)";
 const TEACHER_BASE: &str = "MATCH(t:StaffMember {id:$actor}),(sec:Section)";
 const GRANT: &str = "EXISTS { MATCH(g:LearningTeachingGrant {staff_member_id:t.id,section_id:sec.section_id,school_id:sec.school_id,tenant_id:sec.tenant_id,status:'ACTIVE'}) }";
 pub(super) const ENROLLED: &str = "MATCH(s:Student)-[:ENROLLED_AS]->(e:EnrolledStudent {status:'active',school_id:sec.school_id,tenant_id:sec.tenant_id})-[:ENROLLED_IN]->(sec)";
+// One Parent account per tenant (ADR 0029 Decision 15): the User and its Lead share a tenant.
 macro_rules! parent_eligible {
     () => {
-        "coalesce(u.role,'parent')='parent' AND coalesce(u.staffMemberId,'')='' AND all(role IN coalesce(u.roles,[]) WHERE role='parent') AND all(role IN coalesce(u.marketingRoles,[]) WHERE role='parent') AND NOT (u)-[:STAFF_PROFILE]->() AND NOT EXISTS { MATCH(staff:StaffMember) WHERE toLower(staff.email)=toLower(u.email) } AND l.status IN ['verified','paid'] AND toLower(u.email)=toLower(l.email)"
+        "coalesce(u.role,'parent')='parent' AND coalesce(u.staffMemberId,'')='' AND all(role IN coalesce(u.roles,[]) WHERE role='parent') AND all(role IN coalesce(u.marketingRoles,[]) WHERE role='parent') AND NOT (u)-[:STAFF_PROFILE]->() AND NOT EXISTS { MATCH(staff:StaffMember) WHERE toLower(staff.email)=toLower(u.email) } AND l.status IN ['verified','paid'] AND toLower(u.email)=toLower(l.email) AND coalesce(u.tenantId,'TENANT-001')=coalesce(l.tenant_id,'TENANT-001')"
     };
 }
 /// The rules that make a User (`u`) with a Lead (`l`) a Parent of that Lead's Students.

@@ -185,3 +185,30 @@ async fn checks(g: &Graph, t: &Two) {
     assert!(rows.next().await.unwrap().is_none());
     g.run(query("MATCH(l:TenantLogo {tenant_id:$tb}) DETACH DELETE l").param("tb", t.tenant_b.as_str())).await.unwrap();
 }
+
+/// ADR 0029 Decision 15: the same email is a TENANT-001 parent and a tenant-B parent. The Parent
+/// rule (`PARENT`) reaches a lead's Students only through the User of the lead's own tenant, even
+/// across a stray `HAS_APPLICATION` edge from the other tenant's User.
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn same_email_parent_of_another_tenant_never_reaches_the_lead() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert!(uri.starts_with("127.0.0.1:"), "a disposable local graph only");
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    let tag = format!("iso{}", uuid::Uuid::new_v4().simple());
+    g.run(query("CREATE(one:User {id:$tag+'-one',email:$tag+'@example.test',role:'parent',iso:$tag})-[:HAS_APPLICATION]->(l:Lead {lead_id:$tag+'-lead',email:$tag+'@example.test',status:'verified',iso:$tag})-[:HAS_STUDENT]->(:Student {studentId:$tag+'-child',iso:$tag}) CREATE(two:User {id:$tag+'-two',email:$tag+'@example.test',parentEmail:$tag+'@example.test',tenantId:'TB-'+$tag,role:'parent',iso:$tag})-[:HAS_APPLICATION]->(l)").param("tag", tag.as_str())).await.unwrap();
+    let parents = |sub: String| {
+        let g = g.clone();
+        async move {
+            let mut rows = g
+                .execute(query(&format!("{} RETURN collect(DISTINCT u.id) AS ids", crate::school_portal::repository::PARENT)).param("sub", sub))
+                .await
+                .unwrap();
+            rows.next().await.unwrap().unwrap().get::<Vec<String>>("ids").unwrap()
+        }
+    };
+    assert_eq!(parents(format!("{tag}-lead")).await, vec![format!("{tag}-one")]);
+    assert!(parents(format!("{tag}-two")).await.is_empty());
+    assert_eq!(parents(format!("{tag}-one")).await, vec![format!("{tag}-one")]);
+    g.run(query("MATCH(n {iso:$tag}) DETACH DELETE n").param("tag", tag.as_str())).await.unwrap();
+}
