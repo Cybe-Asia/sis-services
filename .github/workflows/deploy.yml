@@ -11,6 +11,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Disposable graph for the two-tenant isolation gate (ADR 0029 Decision 11).
+    services:
+      neo4j:
+        image: neo4j:5.26-community
+        env:
+          NEO4J_AUTH: neo4j/parent-otp-fixture-password
+        # tenant_registry::database_tests pin this port (BOLT) and wipe the graph, hence --test-threads=1.
+        ports: ["3223:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p parent-otp-fixture-password 'RETURN 1'" --health-interval 5s --health-timeout 10s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -47,6 +57,19 @@ jobs:
         run: scripts/check-rulebook.sh
       - name: Tests
         run: cargo test --locked --bin sis-service
+      # ADR 0029 Decision 11 (T8): the two-tenant isolation tests block the release. Most are #[ignore]d
+      # because they need a disposable graph (the neo4j service). Each filter must match a passing test,
+      # so a renamed test cannot drop out of the gate unnoticed.
+      - name: Two-tenant isolation gate
+        env:
+          SCHOOL_PORTAL_TEST_BOLT: 127.0.0.1:3223
+        run: |
+          set -o pipefail
+          filters="tenancy::isolation_tests tenant_registry::database_tests bulk_import::database_tests::imports_stay_inside_the_callers_tenant_and_schools"
+          cargo test --locked --bin sis-service -- --include-ignored --test-threads=1 $filters 2>&1 | tee "$RUNNER_TEMP/isolation.log"
+          for f in $filters; do
+            grep -Eq "^test .*$f.* \.\.\. ok$" "$RUNNER_TEMP/isolation.log" || { echo "::error::no passing isolation test matches $f"; exit 1; }
+          done
       - name: Clippy
         run: cargo clippy --locked --bin sis-service --profile test
       - name: Freeze source and release identity
