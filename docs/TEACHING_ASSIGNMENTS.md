@@ -5,7 +5,7 @@ defaults the user approved for §7 #4–#6:
 
 - team teaching is allowed, with the periods split between the teachers;
 - each school's academic admin fills its own subject plans, and a plan is copied into the next year;
-- a subject is the LMS subject code plus a framework label (`merdeka`, `cambridge`, `iiec`).
+- a subject is the LMS subject code plus a framework label (`merdeka`, `cambridge`, `iiec`, `ontario` for the Ontario OSSD).
 
 Nothing official is seeded. The Cambridge and IIEC subject names and codes still come from the school's
 academic team, and they are data in these plans, not code.
@@ -77,7 +77,7 @@ A plan row:
   a letter or a digit. A code appears once per grade, so a code has one framework within a grade. Lessons and
   assignments record only the code.
 - **`name`:** the display name, 1–120 characters, trimmed.
-- **`framework`:** `merdeka`, `cambridge` or `iiec`.
+- **`framework`:** `merdeka`, `cambridge`, `iiec` or `ontario` (Ontario OSSD).
 - **`periodsPerWeek`:** 1–40 lesson periods.
 - **`required`:** whether a missing teacher is a `SUBJECT_UNASSIGNED` warning.
 - **`status`:** `active` or `archived`. An archived row is kept so that its old assignments still read, but it

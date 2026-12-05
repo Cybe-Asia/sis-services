@@ -22,7 +22,7 @@
     "src/academic_nomenclature/tests.rs": "033dd1c02dd07eee82b0d4d6451237850e95a072e7d3e307c40ccc06deaa65dd",
     "src/academic_staffing/database_tests.rs": "fa3620524722d225c1e71198c36b3fae710a0904f77f241f5a74b58086bafdff",
     "src/academic_staffing/mod.rs": "c0585669cc861b084e6dd0daa85bc58003aaed6c497ec028fc216878b5134d6b",
-    "src/academic_staffing/model.rs": "d61edc115186a755ab22dc1c5f371eb349bbe219d07ab76a780a6d1b4dc9af91",
+    "src/academic_staffing/model.rs": "71a30831441fdd8f0e9209e887f4a8bdd56ebf13780bda8332b63b1e95fec9ad",
     "src/academic_staffing/repository.rs": "42237316ed5974a06d27b17e59c90896410654646602c2b0a9c7f9c818baaac9",
     "src/academic_staffing/repository/weights.rs": "1635472ba0c587da4b6f04984eeafe1db7ff8b5872e0940f6c65c06e35b8b1e1",
     "src/academic_staffing/tests.rs": "6144b0e1771e51b03a5ee741bfb77cb8982552569d62755212477fe31893f0e7",

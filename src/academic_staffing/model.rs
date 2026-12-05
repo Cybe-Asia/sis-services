@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Curriculum frameworks of the combined school curriculum (spec §3.1 and §7 #6).
-pub const FRAMEWORKS: [&str; 3] = ["merdeka", "cambridge", "iiec"];
+pub const FRAMEWORKS: [&str; 4] = ["merdeka", "cambridge", "iiec", "ontario"];
 pub const MAX_ROWS: usize = 40;
 pub const MAX_PERIODS: u32 = 40;
 pub const MAX_COMMANDS: usize = 20;
