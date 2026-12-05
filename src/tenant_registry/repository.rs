@@ -1,7 +1,7 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
 //! tenant (and its schools) run one at a time; tenant-id, host and staff email domain uniqueness are also graph
 //! constraints.
-use super::model::{Brand, ProfileInput, SchoolInput, Status, TenantInput};
+use super::model::{Brand, ProfileInput, SchoolInput, StaffSignIn, Status, TenantInput};
 use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use axum::http::StatusCode;
@@ -50,15 +50,32 @@ t.primary_color AS primary_color, t.secondary_color AS secondary_color, t.accent
 t.short_name AS short_name, coalesce(t.letterhead_lines, []) AS letterhead_lines, t.email_colour AS email_colour, \
 t.contact_phone AS contact_phone, t.contact_email AS contact_email, \
 coalesce(t.contact_address_lines, []) AS contact_address_lines, \
+t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa AS sign_in_google_mfa, \
+t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
 t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
+/// The stored staff sign-in setting, or the tenant's default (ADR 0031): readers never see it missing.
+fn staff_sign_in(row: &Row, tenant: &str) -> Result<StaffSignIn, Failure> {
+    let methods = row.get::<Option<Vec<String>>>("sign_in_methods").map_err(unavailable)?;
+    Ok(match methods {
+        Some(methods) if !methods.is_empty() => StaffSignIn {
+            methods,
+            google_satisfies_mfa: row.get::<Option<bool>>("sign_in_google_mfa").map_err(unavailable)?.unwrap_or(false),
+            mfa_grace_until: row.get::<Option<String>>("sign_in_grace").map_err(unavailable)?,
+        },
+        _ => StaffSignIn::default_for(tenant),
+    })
+}
+
 fn view(row: &Row) -> Result<Value, Failure> {
     let text = |k: &str| row.get::<Option<String>>(k).map_err(unavailable);
     let schools: Vec<SchoolRow> = row.get("schools").map_err(unavailable)?;
+    let tenant: String = row.get("tenant_id").map_err(unavailable)?;
+    let sign_in = staff_sign_in(row, &tenant)?;
     Ok(json!({
-        "tenantId": row.get::<String>("tenant_id").map_err(unavailable)?,
+        "tenantId": tenant,
         "name": text("name")?,
         "status": text("status")?,
         "plan": text("plan")?,
@@ -80,6 +97,7 @@ fn view(row: &Row) -> Result<Value, Failure> {
         },
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
+        "staffSignIn": sign_in,
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
             "schoolId": s.school_id, "name": s.name, "code": s.code,
@@ -237,6 +255,9 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor:
                     .param("actor", actor.clone().unwrap_or_else(|| "platform-token".into()));
                 tx.run(audit).await.map_err(unavailable)?;
             }
+            if let Some(sign_in) = &input.staff_sign_in {
+                save_staff_sign_in(tx, &tenant, sign_in, actor.as_deref()).await?;
+            }
             if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
                 return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
             }
@@ -264,6 +285,24 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor:
         })
     })
     .await
+}
+
+/// Replaces the staff sign-in setting; a change is audited with its before and after (ADR 0031).
+async fn save_staff_sign_in(tx: &mut Txn, tenant: &str, sign_in: &StaffSignIn, actor: Option<&str>) -> Result<(), Failure> {
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+        WITH t, coalesce(t.staff_sign_in_methods, []) AS methods, coalesce(t.staff_sign_in_google_satisfies_mfa, false) AS google_mfa, \
+          coalesce(t.staff_sign_in_mfa_grace_until, '') AS grace \
+        SET t.staff_sign_in_methods=$methods, t.staff_sign_in_google_satisfies_mfa=$google_mfa, t.staff_sign_in_mfa_grace_until=$grace \
+        WITH t, methods, google_mfa, grace WHERE methods <> $methods OR google_mfa <> $google_mfa OR grace <> coalesce($grace, '') \
+        CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'staff_sign_in.changed', \
+          before_methods:methods, before_google_satisfies_mfa:google_mfa, before_mfa_grace_until:grace, \
+          after_methods:$methods, after_google_satisfies_mfa:$google_mfa, after_mfa_grace_until:coalesce($grace, ''), actor:$actor, at:datetime()})")
+        .param("tenant", tenant)
+        .param("methods", sign_in.methods.clone())
+        .param("google_mfa", sign_in.google_satisfies_mfa)
+        .param("grace", sign_in.mfa_grace_until.clone())
+        .param("actor", actor.unwrap_or("platform-token"));
+    tx.run(q).await.map_err(unavailable)
 }
 
 /// Moves the tenant to `to` when the ADR allows it; asking for the current status again is a no-op.

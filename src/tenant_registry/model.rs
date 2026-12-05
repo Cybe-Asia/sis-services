@@ -155,6 +155,51 @@ pub struct TenantInput {
     pub hosts: Vec<String>,
     /// Google Workspace domains of the tenant's staff emails, 1–10; Auth finds the tenant of a staff sign-in by them.
     pub staff_email_domains: Vec<String>,
+    /// How staff sign in (ADR 0031). Absent keeps the stored setting, so an older Console cannot clear it.
+    #[serde(default)]
+    pub staff_sign_in: Option<StaffSignIn>,
+}
+
+/// ADR 0031 §2: the staff sign-in methods of a tenant and whether Google counts as MFA. Platform-only write.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StaffSignIn {
+    /// A non-empty subset of `google`, `password`.
+    pub methods: Vec<String>,
+    /// True only after the tenant's Workspace admin enforces 2-step verification.
+    pub google_satisfies_mfa: bool,
+    /// ISO date (`2027-01-31`); only relaxes enrolment after a Google sign-in until then.
+    #[serde(default)]
+    pub mfa_grace_until: Option<String>,
+}
+
+pub const SIGN_IN_METHODS: [&str; 2] = ["google", "password"];
+
+impl StaffSignIn {
+    /// What a tenant without a stored setting gets: the first tenant keeps Google (today), others password + MFA.
+    pub fn default_for(tenant: &str) -> StaffSignIn {
+        if tenant == "TENANT-001" {
+            StaffSignIn { methods: vec!["google".into()], google_satisfies_mfa: true, mfa_grace_until: None }
+        } else {
+            StaffSignIn { methods: vec!["password".into()], google_satisfies_mfa: false, mfa_grace_until: None }
+        }
+    }
+
+    /// Methods sorted and unique; the grace date a real calendar date.
+    pub fn validated(self) -> Option<StaffSignIn> {
+        let methods: BTreeSet<String> = self.methods.iter().cloned().collect();
+        if methods.is_empty()
+            || methods.len() != self.methods.len()
+            || !methods.iter().all(|m| SIGN_IN_METHODS.contains(&m.as_str()))
+        {
+            return None;
+        }
+        let grace = match self.mfa_grace_until {
+            Some(d) => Some(chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok()?.format("%Y-%m-%d").to_string()),
+            None => None,
+        };
+        Some(StaffSignIn { methods: methods.into_iter().collect(), google_satisfies_mfa: self.google_satisfies_mfa, mfa_grace_until: grace })
+    }
 }
 
 impl TenantInput {
@@ -188,6 +233,10 @@ impl TenantInput {
             brand: self.brand.validated()?,
             hosts,
             staff_email_domains: domains,
+            staff_sign_in: match self.staff_sign_in {
+                Some(sign_in) => Some(sign_in.validated()?),
+                None => None,
+            },
         })
     }
 }
@@ -371,6 +420,36 @@ mod tests {
     }
 
     #[test]
+    fn staff_sign_in_is_a_known_method_subset_with_a_real_grace_date() {
+        let base = |sign_in: serde_json::Value| {
+            tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"],"staffSignIn":sign_in}))
+        };
+        let ok = base(json!({"methods":["password","google"],"googleSatisfiesMfa":false,"mfaGraceUntil":" 2027-01-31 "})).unwrap();
+        assert_eq!(
+            ok.staff_sign_in,
+            Some(StaffSignIn { methods: vec!["google".into(), "password".into()], google_satisfies_mfa: false, mfa_grace_until: Some("2027-01-31".into()) })
+        );
+        assert!(base(json!({"methods":["password"],"googleSatisfiesMfa":true})).is_some());
+        assert!(tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]})).unwrap().staff_sign_in.is_none());
+        for bad in [
+            json!({"methods":[],"googleSatisfiesMfa":false}),
+            json!({"methods":["sms"],"googleSatisfiesMfa":false}),
+            json!({"methods":["whatsapp","password"],"googleSatisfiesMfa":false}),
+            json!({"methods":["password","password"],"googleSatisfiesMfa":false}),
+            json!({"methods":["password"]}),
+            json!({"methods":["password"],"googleSatisfiesMfa":false,"mfaGraceUntil":"2027-02-30"}),
+            json!({"methods":["password"],"googleSatisfiesMfa":false,"mfaGraceUntil":"31/01/2027"}),
+            json!({"methods":["password"],"googleSatisfiesMfa":false,"extra":1}),
+        ] {
+            assert!(base(bad.clone()).is_none(), "{bad}");
+        }
+        assert_eq!(StaffSignIn::default_for("TENANT-001").methods, vec!["google"]);
+        assert!(StaffSignIn::default_for("TENANT-001").google_satisfies_mfa);
+        assert_eq!(StaffSignIn::default_for("TENANT-002").methods, vec!["password"]);
+        assert!(!StaffSignIn::default_for("TENANT-002").google_satisfies_mfa);
+    }
+
+    #[test]
     fn profile_input_takes_name_and_brand_only() {
         let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
         assert!(profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"primaryColor":"#112233"}})).is_some());
@@ -382,6 +461,7 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","entitlements":["shop"]}),
             json!({"expectedVersion":3,"name":"X","hosts":["b.example.id"]}),
             json!({"expectedVersion":3,"name":"X","staffEmailDomains":["b.example.id"]}),
+            json!({"expectedVersion":3,"name":"X","staffSignIn":{"methods":["password"],"googleSatisfiesMfa":true}}),
             json!({"expectedVersion":0,"name":"X"}),
             json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
             json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),

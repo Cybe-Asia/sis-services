@@ -74,6 +74,11 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(iiec["status"], "active");
     assert_eq!(iiec["version"], 3, "0010 registers it, 0011 fills the letterhead fields, 0012 the staff domain");
     assert_eq!(iiec["staffEmailDomains"], json!(["iiec.school"]));
+    assert_eq!(
+        iiec["staffSignIn"],
+        json!({"methods":["google"],"googleSatisfiesMfa":true,"mfaGraceUntil":null}),
+        "no stored setting: the first tenant's default (ADR 0031)"
+    );
     assert_eq!(iiec["brand"]["logoUrl"], "/brand/iiec-logo.png");
     assert_eq!(iiec["brand"]["shortName"], "IIEC");
     assert_eq!(iiec["brand"]["letterhead"], json!({"lines":["IIEC SCHOOL","Admissions Office"]}));
@@ -322,6 +327,31 @@ async fn an_entitlements_change_is_audited_with_its_operator() {
     let all = audits().await;
     assert_eq!(all.len(), 2);
     assert_eq!(all[1], (vec!["admissions".into(), "shop".into()], vec![], "platform-token".into()));
+
+    // ADR 0031 staff sign-in: another tenant defaults to password + MFA; a platform write stores it and audits
+    // a change once; a write without it keeps it.
+    let current = |v: &Value| v["version"].as_i64().unwrap();
+    let Json(now) = get_tenant(State(s.clone()), read(), Path(tenant.clone())).await.unwrap();
+    assert_eq!(now["staffSignIn"], json!({"methods":["password"],"googleSatisfiesMfa":false,"mfaGraceUntil":null}));
+    let mut with_sign_in = body(current(&now), json!([]));
+    with_sign_in["staffSignIn"] = json!({"methods":["password","google"],"googleSatisfiesMfa":false,"mfaGraceUntil":"2027-01-31"});
+    let Json(saved) = put(Some("op@cybe.tech"), with_sign_in.clone()).await.unwrap();
+    let expected = json!({"methods":["google","password"],"googleSatisfiesMfa":false,"mfaGraceUntil":"2027-01-31"});
+    assert_eq!(saved["staffSignIn"], expected);
+    with_sign_in["expectedVersion"] = json!(current(&saved));
+    let Json(again) = put(Some("op@cybe.tech"), with_sign_in).await.unwrap();
+    let Json(kept) = put(None, body(current(&again), json!([]))).await.unwrap();
+    assert_eq!(kept["staffSignIn"], expected, "absent keeps the stored setting");
+    let mut rows = g
+        .execute(
+            query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'staff_sign_in.changed'}) RETURN count(a) AS n, collect(a.actor) AS who")
+                .param("t", tenant.as_str()),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>("n").unwrap(), 1, "an unchanged setting writes no entry");
+    assert_eq!(row.get::<Vec<String>>("who").unwrap(), vec!["op@cybe.tech".to_string()]);
     g.run(
         query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d DETACH DELETE n")
             .param("t", tenant.as_str())

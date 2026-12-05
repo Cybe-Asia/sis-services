@@ -112,9 +112,17 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
                                                      // of 1–120; printed on payment invoices/receipts, `contactEmail` in school emails
                                                      // every brand field optional; absent emailColour = consumer default
   "hosts": ["contoh.example.id"],            // up to 32 host names, lower-cased, no scheme or port
-  "staffEmailDomains": ["contoh.example.id"] // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
+  "staffEmailDomains": ["contoh.example.id"], // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
+  "staffSignIn": {"methods": ["password"],    // optional (ADR 0031); non-empty subset of "google", "password"
+                  "googleSatisfiesMfa": false,// true only once the tenant's Workspace enforces 2-step verification
+                  "mfaGraceUntil": null}      // optional ISO date; only relaxes MFA enrolment after a Google sign-in
 }
 ```
+
+`staffSignIn` left out keeps the stored setting (it is not cleared like a brand field). Without a stored setting every
+read answers the default: `TENANT-001` `{"methods":["google"],"googleSatisfiesMfa":true}`, every other tenant
+`{"methods":["password"],"googleSatisfiesMfa":false}`. A change writes a `TenantRegistryAudit`
+`staff_sign_in.changed` entry with before, after and the `X-Platform-Actor`. SMS/WhatsApp is never a staff method.
 
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
 tenant serves), `STAFF_EMAIL_DOMAIN_TAKEN` (with the `staffEmailDomain` another tenant owns), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts and staff email
@@ -142,8 +150,8 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
 - `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…}}`
-  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts` and `staffEmailDomains` are platform-only
-  (the domains decide who can sign in): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
+  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains` and `staffSignIn` are platform-only
+  (they decide who can sign in, and how): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
 ### Logo upload
@@ -180,7 +188,8 @@ unknown id, host or domain; the caller refuses the request. `200`:
             "primaryColor": "#0b6e4f", "secondaryColor": "#2b4162", "accentColor": "#e1c15a",
             "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
             "contact": {"phone": null, "email": null, "addressLines": []}},
-  "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"], "version": 3,
+  "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"],
+  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
 }
