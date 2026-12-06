@@ -360,3 +360,62 @@ async fn an_entitlements_change_is_audited_with_its_operator() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn web_host_pairs_follow_the_hosts_and_only_serving_tenants_list_them() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or("parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", password).await.unwrap();
+    let s = state(&g);
+    let k = uuid::Uuid::new_v4().simple().to_string()[..12].to_lowercase();
+    let tenant = format!("TENANT-W{}", k.to_uppercase());
+    let (parent, learning, spare) = (format!("p{k}.twsi.school"), format!("l{k}.twsi.school"), format!("s{k}.twsi.school"));
+    let domain = format!("w{k}.example.id");
+    let put = |v: Value| put_tenant(State(s.clone()), admin(), Path(tenant.clone()), tenant_body(v));
+    let body = |version: Value, hosts: Value, pairs: Option<Value>| {
+        let mut b = json!({"expectedVersion": version, "name": "Yayasan W", "staffEmailDomains": [domain], "hosts": hosts});
+        if let Some(pairs) = pairs {
+            b["webHosts"] = pairs;
+        }
+        b
+    };
+    let listed = || async {
+        let Json(all) = get_web_hosts(State(s.clone()), read()).await.unwrap();
+        all["pairs"].as_array().unwrap().iter().filter(|p| p["tenantId"] == tenant.as_str()).cloned().collect::<Vec<_>>()
+    };
+    let pair = json!({"parent": parent, "learning": learning});
+
+    // A pair naming a host the tenant does not serve is refused.
+    let refused = body(json!(0), json!([parent]), Some(json!([pair])));
+    assert_eq!(code(put(refused).await), (400, "INVALID_INPUT".into()));
+    let Json(created) = put(body(json!(0), json!([parent, learning, spare]), Some(json!([pair])))).await.unwrap();
+    assert_eq!(created["webHosts"], json!([pair]));
+    assert_eq!(listed().await, vec![json!({"tenantId": tenant, "parent": parent, "learning": learning})]);
+    // The read token alone does not list them to an unknown caller.
+    assert_eq!(code(get_web_hosts(State(s.clone()), token(&"x".repeat(32))).await).0, 401);
+
+    // Absent `webHosts` keeps the pair; dropping one of its hosts drops the pair.
+    let Json(kept) = put(body(created["version"].clone(), json!([parent, learning]), None)).await.unwrap();
+    assert_eq!(kept["webHosts"], json!([pair]));
+    let Json(dropped) = put(body(kept["version"].clone(), json!([parent, spare]), None)).await.unwrap();
+    assert_eq!(dropped["webHosts"], json!([]));
+    assert!(listed().await.is_empty());
+
+    // A suspended tenant's pairs leave the list and come back when it serves again.
+    let Json(back) = put(body(dropped["version"].clone(), json!([parent, learning]), Some(json!([pair])))).await.unwrap();
+    let status = |to: &str| post_status(State(s.clone()), admin(), Path(tenant.clone()), Ok(Json(serde_json::from_value(json!({"status": to})).unwrap())));
+    status("active").await.unwrap();
+    assert_eq!(listed().await.len(), 1);
+    status("suspended").await.unwrap();
+    assert!(listed().await.is_empty(), "a suspended tenant serves no host");
+    assert_eq!(back["webHosts"], json!([pair]));
+    g.run(
+        query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d OR n.host IN $h DETACH DELETE n")
+            .param("t", tenant.as_str())
+            .param("d", domain.as_str())
+            .param("h", vec![parent.clone(), learning.clone(), spare.clone()]),
+    )
+    .await
+    .unwrap();
+}

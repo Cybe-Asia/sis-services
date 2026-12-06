@@ -52,7 +52,7 @@ t.contact_phone AS contact_phone, t.contact_email AS contact_email, \
 coalesce(t.contact_address_lines, []) AS contact_address_lines, \
 t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa AS sign_in_google_mfa, \
 t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
-t.version AS version, hosts, domains, \
+coalesce(t.web_hosts, []) AS web_hosts, t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
@@ -98,12 +98,35 @@ fn view(row: &Row) -> Result<Value, Failure> {
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
         "staffSignIn": sign_in,
+        "webHosts": row.get::<Vec<String>>("web_hosts").map_err(unavailable)?.iter().filter_map(|p| web_host_json(p)).collect::<Vec<_>>(),
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
             "schoolId": s.school_id, "name": s.name, "code": s.code,
             "gradeFrom": s.grade_from, "gradeTo": s.grade_to, "status": s.status,
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// A stored pair is "<parent> <learning>" (one list property on the Tenant node, ADR 0030 Decision 5).
+fn web_host_json(stored: &str) -> Option<Value> {
+    let (parent, learning) = stored.split_once(' ')?;
+    Some(json!({"parent": parent, "learning": learning}))
+}
+
+/// Every web host pair of a serving tenant (`trial`, `active`): the list the web apps cache to route tenant hosts.
+pub async fn web_host_pairs(graph: &Graph) -> Result<Vec<Value>, Failure> {
+    let q = query("MATCH (t:Tenant) WHERE t.status IN ['trial', 'active'] UNWIND coalesce(t.web_hosts, []) AS pair \
+        RETURN t.tenant_id AS tenant_id, pair ORDER BY tenant_id, pair");
+    let mut rows = graph.execute(q).await.map_err(unavailable)?;
+    let mut pairs = Vec::new();
+    while let Some(row) = rows.next().await.map_err(unavailable)? {
+        let tenant: String = row.get("tenant_id").map_err(unavailable)?;
+        if let Some(mut pair) = web_host_json(&row.get::<String>("pair").map_err(unavailable)?) {
+            pair["tenantId"] = json!(tenant);
+            pairs.push(pair);
+        }
+    }
+    Ok(pairs)
 }
 
 async fn one(graph: &Graph, q: Query) -> Result<Option<Value>, Failure> {
@@ -276,6 +299,14 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor:
                 .param("entitlements", input.entitlements.clone())
                 .param("hosts", input.hosts.clone());
             tx.run(write).await.map_err(unavailable)?;
+            // Absent `webHosts` keeps the stored pairs; either way a pair whose host left `hosts` is dropped.
+            let pairs = input.web_hosts.as_ref().map(|pairs| pairs.iter().map(|p| format!("{} {}", p.parent, p.learning)).collect::<Vec<_>>());
+            let web = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+                SET t.web_hosts=[p IN coalesce($pairs, t.web_hosts, []) WHERE all(h IN split(p, ' ') WHERE h IN $hosts)]")
+                .param("tenant", tenant.as_str())
+                .param("pairs", pairs)
+                .param("hosts", input.hosts.clone());
+            tx.run(web).await.map_err(unavailable)?;
             let domains = query("MATCH (t:Tenant {tenant_id:$tenant}) \
                 OPTIONAL MATCH (t)-[r:STAFF_EMAIL_DOMAIN]->(old:TenantStaffEmailDomain) WHERE NOT old.domain IN $domains DELETE r, old \
                 WITH DISTINCT t UNWIND $domains AS domain MATCH (d:TenantStaffEmailDomain {domain:domain}) MERGE (t)-[:STAFF_EMAIL_DOMAIN]->(d)")

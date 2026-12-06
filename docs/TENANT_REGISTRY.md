@@ -112,6 +112,10 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
                                                      // of 1–120; printed on payment invoices/receipts, `contactEmail` in school emails
                                                      // every brand field optional; absent emailColour = consumer default
   "hosts": ["contoh.example.id"],            // up to 32 host names, lower-cased, no scheme or port
+  "webHosts": [{"parent": "contoh.example.id", "learning": "lms.contoh.example.id"}],
+                                             // optional (ADR 0030 Decision 5): ≤ 8 Parent/Learning pairs on the shared
+                                             // web pod, both hosts in `hosts`, no host twice; absent keeps the stored
+                                             // pairs; a pair whose host leaves `hosts` is dropped
   "staffEmailDomains": ["contoh.example.id"], // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
   "staffSignIn": {"methods": ["password"],    // optional (ADR 0031); non-empty subset of "google", "password"
                   "googleSatisfiesMfa": false,// true only once the tenant's Workspace enforces 2-step verification
@@ -178,6 +182,11 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 - `GET /api/v1/sis-service/internal/tenants?staffEmailDomain=iiec.school`: the tenant owning the domain of a staff
   Google Workspace email (Auth staff sign-in, create and import). Lower-cased before the lookup.
 
+- `GET /api/v1/sis-service/internal/tenants/web-hosts`: every Parent/Learning pair of a serving tenant (`trial`,
+  `active`), `{"pairs": [{"tenantId": "TENANT-002", "parent": "braemar-parent-staging.twsi.school",
+  "learning": "braemar-lms-staging.twsi.school"}]}`. The web apps cache the whole list for 60 s and route tenant hosts
+  by it (ADR 0030 Decision 5), so an unknown host costs no lookup.
+
 Give exactly one of `host` or `staffEmailDomain` (`400 INVALID_INPUT` otherwise). `404 TENANT_NOT_FOUND` for an
 unknown id, host or domain; the caller refuses the request. `200`:
 
@@ -189,7 +198,8 @@ unknown id, host or domain; the caller refuses the request. `200`:
             "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
             "contact": {"phone": null, "email": null, "addressLines": []}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"],
-  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "version": 3,
+  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null},
+  "webHosts": [{"parent": "parent-staging.twsi.school", "learning": "lms-staging.twsi.school"}], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
 }

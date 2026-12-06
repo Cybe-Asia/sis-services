@@ -158,6 +158,36 @@ pub struct TenantInput {
     /// How staff sign in (ADR 0031). Absent keeps the stored setting, so an older Console cannot clear it.
     #[serde(default)]
     pub staff_sign_in: Option<StaffSignIn>,
+    /// The tenant's Parent and Learning host pairs on the shared web pod (ADR 0030 Decision 5). Absent keeps the
+    /// stored pairs, so an older Console cannot clear them.
+    #[serde(default)]
+    pub web_hosts: Option<Vec<WebHostPair>>,
+}
+
+/// A Parent host and the Learning host it pairs with; both must be in the tenant's `hosts`.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WebHostPair {
+    pub parent: String,
+    pub learning: String,
+}
+
+pub const MAX_WEB_HOST_PAIRS: usize = 8;
+
+/// Lower-cased pairs; `None` when a host is invalid, not in `hosts`, paired with itself or used twice.
+fn web_host_pairs(pairs: Vec<WebHostPair>, hosts: &[String]) -> Option<Vec<WebHostPair>> {
+    if pairs.len() > MAX_WEB_HOST_PAIRS {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    pairs
+        .into_iter()
+        .map(|pair| {
+            let (parent, learning) = (host(&pair.parent)?, host(&pair.learning)?);
+            let listed = hosts.contains(&parent) && hosts.contains(&learning);
+            (listed && seen.insert(parent.clone()) && seen.insert(learning.clone())).then_some(WebHostPair { parent, learning })
+        })
+        .collect()
 }
 
 /// ADR 0031 §2: the staff sign-in methods of a tenant and whether Google counts as MFA. Platform-only write.
@@ -231,12 +261,16 @@ impl TenantInput {
             plan,
             entitlements: self.entitlements,
             brand: self.brand.validated()?,
-            hosts,
             staff_email_domains: domains,
             staff_sign_in: match self.staff_sign_in {
                 Some(sign_in) => Some(sign_in.validated()?),
                 None => None,
             },
+            web_hosts: match self.web_hosts {
+                Some(pairs) => Some(web_host_pairs(pairs, &hosts)?),
+                None => None,
+            },
+            hosts,
         })
     }
 }
@@ -416,6 +450,28 @@ mod tests {
             json!({"staffEmailDomains":["x.example.id"],"expectedVersion":0,"name":"X\u{0007}"}),
         ] {
             assert!(tenant(bad.clone()).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn web_hosts_pair_listed_hosts_once_and_absent_keeps_the_stored_pairs() {
+        let base = |pairs: serde_json::Value| {
+            tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"],
+                "hosts":["p.twsi.school","l.twsi.school","p2.twsi.school","l2.twsi.school"],"webHosts":pairs}))
+        };
+        let ok = base(json!([{"parent":" P.twsi.school","learning":"l.twsi.school"}])).unwrap();
+        assert_eq!(ok.web_hosts, Some(vec![WebHostPair { parent: "p.twsi.school".into(), learning: "l.twsi.school".into() }]));
+        assert_eq!(base(json!([])).unwrap().web_hosts, Some(vec![]));
+        assert!(tenant(json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]})).unwrap().web_hosts.is_none());
+        for bad in [
+            json!([{"parent":"p.twsi.school","learning":"other.twsi.school"}]),
+            json!([{"parent":"p.twsi.school","learning":"p.twsi.school"}]),
+            json!([{"parent":"p.twsi.school","learning":"l.twsi.school"},{"parent":"p2.twsi.school","learning":"l.twsi.school"}]),
+            json!([{"parent":"p.twsi.school","learning":"l.twsi.school","audience":"x"}]),
+            json!([{"parent":"not a host","learning":"l.twsi.school"}]),
+            json!((0..9).map(|_| json!({"parent":"p.twsi.school","learning":"l.twsi.school"})).collect::<Vec<_>>()),
+        ] {
+            assert!(base(bad.clone()).is_none(), "{bad}");
         }
     }
 

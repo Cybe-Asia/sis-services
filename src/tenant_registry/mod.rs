@@ -57,6 +57,13 @@ async fn get_tenant(State(state): State<AppState>, h: HeaderMap, Path(tenant): P
     found(&state, &tenant).await
 }
 
+/// Every serving tenant's Parent/Learning host pairs (ADR 0030 Decision 5); web apps cache the whole list, so an
+/// unknown host costs them no lookup.
+async fn get_web_hosts(State(state): State<AppState>, h: HeaderMap) -> Result<Json<Value>, Failure> {
+    reader(&state.config, &h)?;
+    Ok(Json(json!({"pairs": repository::web_host_pairs(&state.graph).await?})))
+}
+
 /// Exactly one of `host` (request host) or `staffEmailDomain` (Auth staff sign-in).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -248,6 +255,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
         .route("/api/v1/sis-service/internal/tenants", get(get_by_lookup))
+        .route("/api/v1/sis-service/internal/tenants/web-hosts", get(get_web_hosts))
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
         .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile", get(get_profile).put(put_profile))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
