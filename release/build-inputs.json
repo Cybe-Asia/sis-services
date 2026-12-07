@@ -194,7 +194,7 @@
     "src/tenant_registry/database_tests.rs": "6b325d9b914150ee0236aa72c3dc58003f45f11f3fdc9f37e8cb92932302e13c",
     "src/tenant_registry/logo.rs": "3f3c99f0aa395e14977f93a2200a081f6133b3768e02e00341262ba914012c07",
     "src/tenant_registry/mod.rs": "0d2691f164d6c69ec957b3193d855e34f90dc2135c72596b147eb75c35070e26",
-    "src/tenant_registry/model.rs": "5570ce943ef636ec89ef530d5bbfdf071e273a9d21892950d2846ae80b321206",
+    "src/tenant_registry/model.rs": "f70fa30b3efd18e06156d8423757fd38e0f8ee08c47f3826a996113fda81b26c",
     "src/tenant_registry/onboarding.rs": "279b30cb90d9f51190afcf4f8ad6ef23f462fa643e656a90cb0e602b5a70ee28",
     "src/tenant_registry/repository.rs": "36452044ed261a01e24bc4f0ac1bee41a61140a32f5226f475bd7150022ef84f",
     "src/utils/jwt.rs": "dc06927ef716fa5b55eee353fbf309143a26c232501ae5fb0af7bed1c4f469a0",
