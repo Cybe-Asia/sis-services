@@ -297,9 +297,9 @@ pub struct DeviceScope {
     tenant_id: Option<String>,
 }
 
-/// The signed-in Student as a push recipient, only with an active binding and class: in the named school,
-/// or in any school when none is named.
-async fn recipient(s: &AppState, h: &HeaderMap, q: &DeviceScope) -> Result<String, Failure> {
+/// The signed-in Student as a push recipient and its tenant, only with an active binding and class: in the
+/// named school, or in any school when none is named.
+async fn recipient(s: &AppState, h: &HeaderMap, q: &DeviceScope) -> Result<(String, String), Failure> {
     let school = match (&q.school_id, &q.tenant_id) {
         (Some(school_id), Some(tenant_id)) => {
             let scope = Scope {
@@ -318,14 +318,17 @@ async fn recipient(s: &AppState, h: &HeaderMap, q: &DeviceScope) -> Result<Strin
         Some(q) => crate::school_portal::student_identity::actor_in(&s.config, h, &q.tenant_id).await?,
         None => crate::school_portal::student_identity::actor(&s.config, h).await?,
     };
-    let allowed = match &school {
-        Some(q) => repository::student_in_school(&s.graph, &user, &q.school_id, &q.tenant_id).await,
-        None => repository::student_enrolled(&s.graph, &user).await,
+    let tenant = match &school {
+        Some(q) => repository::student_in_school(&s.graph, &user, &q.school_id, &q.tenant_id)
+            .await
+            .map_err(unavailable)?
+            .then(|| q.tenant_id.clone()),
+        None => repository::student_enrolled(&s.graph, &user).await.map_err(unavailable)?,
     };
-    if !allowed.map_err(unavailable)? {
+    let Some(tenant) = tenant else {
         return Err(refuse(StatusCode::FORBIDDEN, "FORBIDDEN"));
-    }
-    Ok(format!("student:{user}"))
+    };
+    Ok((format!("student:{user}"), tenant))
 }
 
 /// One call to notification-services' device store with the internal token.
@@ -367,8 +370,8 @@ async fn register(
     j: Result<Json<Device>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
     let Json(d) = j.map_err(|_| invalid())?;
-    let id = recipient(&s, &h, &q).await?;
-    let body = json!({"recipientId": id, "installationId": d.installation_id, "token": d.token,
+    let (id, tenant) = recipient(&s, &h, &q).await?;
+    let body = json!({"tenantId": tenant, "recipientId": id, "installationId": d.installation_id, "token": d.token,
         "platform": d.platform, "appVersion": d.app_version, "locale": d.locale});
     devices(&s, "/api/push/v1/devices", reqwest::Method::PUT, body).await?;
     Ok(Json(json!({"saved": true})))
@@ -382,8 +385,8 @@ async fn remove(
     j: Result<Json<Installation>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
     let Json(i) = j.map_err(|_| invalid())?;
-    let id = recipient(&s, &h, &q).await?;
-    let body = json!({"recipientId": id, "installationId": i.installation_id});
+    let (id, tenant) = recipient(&s, &h, &q).await?;
+    let body = json!({"tenantId": tenant, "recipientId": id, "installationId": i.installation_id});
     devices(
         &s,
         "/api/push/v1/devices/delete",

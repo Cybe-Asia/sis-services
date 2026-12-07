@@ -71,8 +71,8 @@ async fn students_register_their_own_device_and_only_willing_students_of_the_cla
         assert!(repository::student_in_school(&graph, &u(5), &m, &m).await?);
         assert!(!repository::student_in_school(&graph, &u(4), &m, &m).await?);
         assert!(!repository::student_in_school(&graph, &u(1), "other-school", &m).await?);
-        assert!(repository::student_enrolled(&graph, &u(1)).await?);
-        assert!(!repository::student_enrolled(&graph, &u(4)).await?);
+        assert_eq!(repository::student_enrolled(&graph, &u(1)).await?, Some(m.clone()));
+        assert_eq!(repository::student_enrolled(&graph, &u(4)).await?, None);
 
         // Once per fact, and at most `cap` new facts per class and day.
         for (key, expected) in [("one", "fresh"), ("one", "duplicate"), ("two", "fresh"), ("three", "capped"), ("one", "duplicate")] {
@@ -141,8 +141,11 @@ async fn students_register_their_own_device_and_only_willing_students_of_the_cla
             assert_eq!(calls[0].0, "/api/push/v1/devices");
             assert_eq!(calls[0].1["recipientId"], format!("student:{}", u(1)));
             assert_eq!(calls[0].1["token"], "fcm-token");
+            // The device is filed under the Student's tenant (ADR 0035), scoped or not.
+            assert_eq!(calls[0].1["tenantId"], m);
             assert_eq!(calls[1].0, "/api/push/v1/devices/delete");
-            assert_eq!(calls[1].1, json!({"recipientId":format!("student:{}", u(1)),"installationId":"3f2b8c1e-9d4a-4c55-8f0e-2a1b3c4d5e6f"}));
+            assert_eq!(calls[1].1, json!({"tenantId":m,"recipientId":format!("student:{}", u(1)),"installationId":"3f2b8c1e-9d4a-4c55-8f0e-2a1b3c4d5e6f"}));
+            assert_eq!(calls[2].1["tenantId"], m);
         }
 
         // The fan-out sends only to the willing Student and records the outcome.
