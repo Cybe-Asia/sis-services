@@ -14,6 +14,7 @@ pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
         .split(';')
         .chain(include_str!("../../migrations/0011_tenant_brand_letterhead.cypher").split(';'))
         .chain(include_str!("../../migrations/0012_tenant_staff_email_domains.cypher").split(';'))
+        .chain(include_str!("../../migrations/0013_tenant_onboarding.cypher").split(';'))
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -22,7 +23,7 @@ pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
     Ok(())
 }
 
-fn conflict(code: &str) -> Failure {
+pub(super) fn conflict(code: &str) -> Failure {
     refuse(StatusCode::CONFLICT, code, json!({}))
 }
 fn not_found() -> Failure {
@@ -189,7 +190,7 @@ fn brand_params(q: Query, b: &Brand) -> Query {
         .param("contact_address_lines", b.contact.address_lines.clone())
 }
 
-async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {
+pub(super) async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {
     let mut rows = tx.execute(q).await.map_err(unavailable)?;
     let row = rows.next(&mut *tx).await.map_err(unavailable)?;
     while rows.next(&mut *tx).await.map_err(unavailable)?.is_some() {}
@@ -197,13 +198,13 @@ async fn first(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> {
 }
 
 /// Runs `body` in one transaction; anything but `Ok` rolls back.
-async fn in_txn<F>(graph: &Graph, body: F) -> Result<(), Failure>
+pub(super) async fn in_txn<T, F>(graph: &Graph, body: F) -> Result<T, Failure>
 where
-    F: for<'a> FnOnce(&'a mut Txn) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failure>> + Send + 'a>>,
+    F: for<'a> FnOnce(&'a mut Txn) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, Failure>> + Send + 'a>>,
 {
     let mut tx = graph.start_txn().await.map_err(unavailable)?;
     match body(&mut tx).await {
-        Ok(()) => tx.commit().await.map_err(unavailable),
+        Ok(done) => tx.commit().await.map_err(unavailable).map(|()| done),
         Err(refused) => {
             let _ = tx.rollback().await;
             Err(refused)
@@ -245,77 +246,79 @@ async fn claim(tx: &mut Txn, tenant: &str, owned: Owned, values: &[String]) -> R
 /// names in `X-Platform-Actor`; `None` = the bare platform token) in the same transaction.
 pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor: Option<String>) -> Result<(), Failure> {
     let tenant = tenant.to_owned();
-    in_txn(graph, move |tx| {
-        Box::pin(async move {
-            if input.expected_version == 0 {
-                // MERGE on the unique id locks it; version 0 means this transaction made it.
-                let q = query("MERGE (t:Tenant {tenant_id:$tenant}) ON CREATE SET t.version=0, t.status='trial', t.created_at=datetime() RETURN t.version AS version")
-                    .param("tenant", tenant.as_str());
-                let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
-                if row.get::<i64>("version").map_err(unavailable)? != 0 {
-                    return Err(conflict("TENANT_EXISTS"));
-                }
-            } else {
-                let (version, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
-                if status == Some(Status::Archived) {
-                    return Err(conflict("TENANT_ARCHIVED"));
-                }
-                if version != input.expected_version {
-                    return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
-                }
-            }
-            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) RETURN coalesce(t.entitlements, []) AS before")
-                .param("tenant", tenant.as_str());
-            let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
-            let before: Vec<String> = row.get("before").map_err(unavailable)?;
-            let sorted = |list: &[String]| list.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-            if sorted(&before) != sorted(&input.entitlements) {
-                let audit = query("CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'entitlements.changed', \
-                    before:$before, after:$after, actor:$actor, at:datetime()})")
-                    .param("tenant", tenant.as_str())
-                    .param("before", before)
-                    .param("after", input.entitlements.clone())
-                    .param("actor", actor.clone().unwrap_or_else(|| "platform-token".into()));
-                tx.run(audit).await.map_err(unavailable)?;
-            }
-            if let Some(sign_in) = &input.staff_sign_in {
-                save_staff_sign_in(tx, &tenant, sign_in, actor.as_deref()).await?;
-            }
-            if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
-                return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
-            }
-            if let Some(domain) = claim(tx, &tenant, DOMAINS, &input.staff_email_domains).await? {
-                return Err(refuse(StatusCode::CONFLICT, "STAFF_EMAIL_DOMAIN_TAKEN", json!({"staffEmailDomain": domain})));
-            }
-            let write = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) \
-                SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, {BRAND_SET}, \
-                t.version=t.version+1, t.updated_at=datetime() \
-                WITH t OPTIONAL MATCH (t)-[r:SERVES_HOST]->(old:TenantHost) WHERE NOT old.host IN $hosts DELETE r, old \
-                WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {{host:host}}) MERGE (t)-[:SERVES_HOST]->(h)"));
-            let write = brand_params(write, &input.brand)
-                .param("tenant", tenant.as_str())
-                .param("name", input.name.clone())
-                .param("plan", input.plan.clone())
-                .param("entitlements", input.entitlements.clone())
-                .param("hosts", input.hosts.clone());
-            tx.run(write).await.map_err(unavailable)?;
-            // Absent `webHosts` keeps the stored pairs; either way a pair whose host left `hosts` is dropped.
-            let pairs = input.web_hosts.as_ref().map(|pairs| pairs.iter().map(|p| format!("{} {}", p.parent, p.learning)).collect::<Vec<_>>());
-            let web = query("MATCH (t:Tenant {tenant_id:$tenant}) \
-                SET t.web_hosts=[p IN coalesce($pairs, t.web_hosts, []) WHERE all(h IN split(p, ' ') WHERE h IN $hosts)]")
-                .param("tenant", tenant.as_str())
-                .param("pairs", pairs)
-                .param("hosts", input.hosts.clone());
-            tx.run(web).await.map_err(unavailable)?;
-            let domains = query("MATCH (t:Tenant {tenant_id:$tenant}) \
-                OPTIONAL MATCH (t)-[r:STAFF_EMAIL_DOMAIN]->(old:TenantStaffEmailDomain) WHERE NOT old.domain IN $domains DELETE r, old \
-                WITH DISTINCT t UNWIND $domains AS domain MATCH (d:TenantStaffEmailDomain {domain:domain}) MERGE (t)-[:STAFF_EMAIL_DOMAIN]->(d)")
-                .param("tenant", tenant.as_str())
-                .param("domains", input.staff_email_domains.clone());
-            tx.run(domains).await.map_err(unavailable)
-        })
-    })
-    .await
+    in_txn(graph, move |tx| Box::pin(async move { write_tenant(tx, &tenant, &input, actor.as_deref()).await })).await
+}
+
+/// `save_tenant` inside the caller's transaction (tenant onboarding writes tenant and schools in one).
+pub(super) async fn write_tenant(tx: &mut Txn, tenant: &str, input: &TenantInput, actor: Option<&str>) -> Result<(), Failure> {
+    let tenant = tenant.to_owned();
+    let actor = actor.map(str::to_owned);
+    if input.expected_version == 0 {
+        // MERGE on the unique id locks it; version 0 means this transaction made it.
+        let q = query("MERGE (t:Tenant {tenant_id:$tenant}) ON CREATE SET t.version=0, t.status='trial', t.created_at=datetime() RETURN t.version AS version")
+            .param("tenant", tenant.as_str());
+        let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+        if row.get::<i64>("version").map_err(unavailable)? != 0 {
+            return Err(conflict("TENANT_EXISTS"));
+        }
+    } else {
+        let (version, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+        if status == Some(Status::Archived) {
+            return Err(conflict("TENANT_ARCHIVED"));
+        }
+        if version != input.expected_version {
+            return Err(refuse(StatusCode::CONFLICT, "VERSION_CONFLICT", json!({"version": version})));
+        }
+    }
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) RETURN coalesce(t.entitlements, []) AS before")
+        .param("tenant", tenant.as_str());
+    let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+    let before: Vec<String> = row.get("before").map_err(unavailable)?;
+    let sorted = |list: &[String]| list.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    if sorted(&before) != sorted(&input.entitlements) {
+        let audit = query("CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'entitlements.changed', \
+            before:$before, after:$after, actor:$actor, at:datetime()})")
+            .param("tenant", tenant.as_str())
+            .param("before", before)
+            .param("after", input.entitlements.clone())
+            .param("actor", actor.clone().unwrap_or_else(|| "platform-token".into()));
+        tx.run(audit).await.map_err(unavailable)?;
+    }
+    if let Some(sign_in) = &input.staff_sign_in {
+        save_staff_sign_in(tx, &tenant, sign_in, actor.as_deref()).await?;
+    }
+    if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
+        return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
+    }
+    if let Some(domain) = claim(tx, &tenant, DOMAINS, &input.staff_email_domains).await? {
+        return Err(refuse(StatusCode::CONFLICT, "STAFF_EMAIL_DOMAIN_TAKEN", json!({"staffEmailDomain": domain})));
+    }
+    let write = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) \
+        SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, {BRAND_SET}, \
+        t.version=t.version+1, t.updated_at=datetime() \
+        WITH t OPTIONAL MATCH (t)-[r:SERVES_HOST]->(old:TenantHost) WHERE NOT old.host IN $hosts DELETE r, old \
+        WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {{host:host}}) MERGE (t)-[:SERVES_HOST]->(h)"));
+    let write = brand_params(write, &input.brand)
+        .param("tenant", tenant.as_str())
+        .param("name", input.name.clone())
+        .param("plan", input.plan.clone())
+        .param("entitlements", input.entitlements.clone())
+        .param("hosts", input.hosts.clone());
+    tx.run(write).await.map_err(unavailable)?;
+    // Absent `webHosts` keeps the stored pairs; either way a pair whose host left `hosts` is dropped.
+    let pairs = input.web_hosts.as_ref().map(|pairs| pairs.iter().map(|p| format!("{} {}", p.parent, p.learning)).collect::<Vec<_>>());
+    let web = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+        SET t.web_hosts=[p IN coalesce($pairs, t.web_hosts, []) WHERE all(h IN split(p, ' ') WHERE h IN $hosts)]")
+        .param("tenant", tenant.as_str())
+        .param("pairs", pairs)
+        .param("hosts", input.hosts.clone());
+    tx.run(web).await.map_err(unavailable)?;
+    let domains = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+        OPTIONAL MATCH (t)-[r:STAFF_EMAIL_DOMAIN]->(old:TenantStaffEmailDomain) WHERE NOT old.domain IN $domains DELETE r, old \
+        WITH DISTINCT t UNWIND $domains AS domain MATCH (d:TenantStaffEmailDomain {domain:domain}) MERGE (t)-[:STAFF_EMAIL_DOMAIN]->(d)")
+        .param("tenant", tenant.as_str())
+        .param("domains", input.staff_email_domains.clone());
+    tx.run(domains).await.map_err(unavailable)
 }
 
 /// Replaces the staff sign-in setting; a change is audited with its before and after (ADR 0031).
@@ -362,37 +365,38 @@ pub async fn set_status(graph: &Graph, tenant: &str, to: Status) -> Result<(), F
 /// duplicate School nodes, is refused rather than merged.
 pub async fn save_school(graph: &Graph, tenant: &str, school: &str, input: SchoolInput) -> Result<(), Failure> {
     let (tenant, school) = (tenant.to_owned(), school.to_owned());
-    in_txn(graph, move |tx| {
-        Box::pin(async move {
-            let (_, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
-            if status == Some(Status::Archived) {
-                return Err(conflict("TENANT_ARCHIVED"));
-            }
-            let q = query("OPTIONAL MATCH (s:School {school_id:$school}) \
-                RETURN count(CASE WHEN s.tenant_id=$tenant THEN 1 END) AS mine, count(CASE WHEN s.tenant_id<>$tenant THEN 1 END) AS other")
-                .param("school", school.as_str())
-                .param("tenant", tenant.as_str());
-            let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
-            if row.get::<i64>("other").map_err(unavailable)? > 0 {
-                return Err(conflict("SCHOOL_ID_TAKEN"));
-            }
-            if row.get::<i64>("mine").map_err(unavailable)? > 1 {
-                return Err(conflict("DUPLICATE_SCHOOL"));
-            }
-            let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
-                MERGE (s:School {tenant_id:$tenant, school_id:$school}) ON CREATE SET s.status='active', s.created_at=datetime() \
-                SET s.school_name=$name, s.school_code=$code, s.grade_from=$from, s.grade_to=$to, s.updated_at=datetime() \
-                MERGE (s)-[:BELONGS_TO_TENANT]->(t)")
-                .param("tenant", tenant.as_str())
-                .param("school", school.as_str())
-                .param("name", input.name.clone())
-                .param("code", input.code.clone())
-                .param("from", input.grade_from)
-                .param("to", input.grade_to);
-            tx.run(q).await.map_err(unavailable)
-        })
-    })
-    .await
+    in_txn(graph, move |tx| Box::pin(async move { write_school(tx, &tenant, &school, &input).await })).await
+}
+
+/// `save_school` inside the caller's transaction.
+pub(super) async fn write_school(tx: &mut Txn, tenant: &str, school: &str, input: &SchoolInput) -> Result<(), Failure> {
+    let (tenant, school) = (tenant.to_owned(), school.to_owned());
+    let (_, status) = lock(tx, &tenant).await?.ok_or_else(not_found)?;
+    if status == Some(Status::Archived) {
+        return Err(conflict("TENANT_ARCHIVED"));
+    }
+    let q = query("OPTIONAL MATCH (s:School {school_id:$school}) \
+        RETURN count(CASE WHEN s.tenant_id=$tenant THEN 1 END) AS mine, count(CASE WHEN s.tenant_id<>$tenant THEN 1 END) AS other")
+        .param("school", school.as_str())
+        .param("tenant", tenant.as_str());
+    let row = first(tx, q).await?.ok_or_else(|| unavailable(()))?;
+    if row.get::<i64>("other").map_err(unavailable)? > 0 {
+        return Err(conflict("SCHOOL_ID_TAKEN"));
+    }
+    if row.get::<i64>("mine").map_err(unavailable)? > 1 {
+        return Err(conflict("DUPLICATE_SCHOOL"));
+    }
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+        MERGE (s:School {tenant_id:$tenant, school_id:$school}) ON CREATE SET s.status='active', s.created_at=datetime() \
+        SET s.school_name=$name, s.school_code=$code, s.grade_from=$from, s.grade_to=$to, s.updated_at=datetime() \
+        MERGE (s)-[:BELONGS_TO_TENANT]->(t)")
+        .param("tenant", tenant.as_str())
+        .param("school", school.as_str())
+        .param("name", input.name.clone())
+        .param("code", input.code.clone())
+        .param("from", input.grade_from)
+        .param("to", input.grade_to);
+    tx.run(q).await.map_err(unavailable)
 }
 
 /// The caller is a tenant-wide Owner of `tenant`: an active Owner without teams or schools whose own tenant it

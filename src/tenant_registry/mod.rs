@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 pub mod logo;
 pub mod model;
+pub mod onboarding;
 pub mod repository;
 
 use model::{registry_id, ProfileInput, SchoolInput, StatusInput, TenantInput};
@@ -123,14 +124,71 @@ async fn put_tenant(
     platform(&state.config, &h)?;
     tenant_id(&tenant)?;
     let Json(input) = body.map_err(|_| invalid())?;
-    // Who changed the tenant: the operator the Console's server session names; the platform token is the trust here.
+    let actor = platform_actor(&h)?;
+    let input = input.validated().ok_or_else(invalid)?;
+    repository::save_tenant(&state.graph, &tenant, input, actor).await?;
+    found(&state, &tenant).await
+}
+
+/// Who made a platform write: the operator the Console's server session names; the platform token is the trust here.
+fn platform_actor(h: &HeaderMap) -> Result<Option<String>, Failure> {
     let actor = h.get("x-platform-actor").and_then(|v| v.to_str().ok()).map(str::trim).filter(|a| !a.is_empty());
     if actor.is_some_and(|a| a.chars().count() > 200 || a.chars().any(char::is_control)) {
         return Err(invalid());
     }
+    Ok(actor.map(str::to_owned))
+}
+
+fn onboarding_not_found() -> Failure {
+    refuse(StatusCode::NOT_FOUND, "ONBOARDING_NOT_FOUND", json!({}))
+}
+
+/// One-step onboarding (ADR 0033): tenant, schools and the record in one transaction. A replay of the same body
+/// answers 200 with `replayed: true` and writes nothing.
+async fn put_onboarding(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    let Json(body) = body.map_err(|_| invalid())?;
+    let actor = platform_actor(&h)?;
+    // serde_json keeps object keys sorted, so this string is the same for the same request. The Owner is compared on
+    // its own: until it is recorded, a retry may correct it.
+    let mut fixed = body.clone();
+    if let Some(fields) = fixed.as_object_mut() {
+        fields.remove("owner");
+    }
+    let request = fixed.to_string();
+    let input: onboarding::OnboardingInput = serde_json::from_value(body).map_err(|_| invalid())?;
     let input = input.validated().ok_or_else(invalid)?;
-    repository::save_tenant(&state.graph, &tenant, input, actor.map(str::to_owned)).await?;
-    found(&state, &tenant).await
+    let replayed = onboarding::onboard(&state.graph, &tenant, input, request, actor).await?;
+    let record = onboarding::get(&state.graph, &tenant).await?.ok_or_else(onboarding_not_found)?;
+    let Json(tenant) = found(&state, &tenant).await?;
+    Ok(Json(json!({"replayed": replayed, "onboarding": record, "tenant": tenant})))
+}
+
+async fn get_onboarding(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    onboarding::get(&state.graph, &tenant).await?.map(Json).ok_or_else(onboarding_not_found)
+}
+
+/// The Console reports the first Owner Auth created and invited (ADR 0033 §4).
+async fn post_onboarding_owner(
+    State(state): State<AppState>,
+    h: HeaderMap,
+    Path(tenant): Path<String>,
+    body: Result<Json<onboarding::OwnerStep>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    let Json(step) = body.map_err(|_| invalid())?;
+    let actor = platform_actor(&h)?;
+    onboarding::record_owner(&state.graph, &tenant, step.validated().ok_or_else(invalid)?, actor).await?;
+    onboarding::get(&state.graph, &tenant).await?.map(Json).ok_or_else(onboarding_not_found)
 }
 
 async fn post_status(
@@ -254,6 +312,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
+        .route("/api/v1/sis-service/platform/tenant-onboardings/:tenant_id", put(put_onboarding).get(get_onboarding))
+        .route("/api/v1/sis-service/platform/tenant-onboardings/:tenant_id/owner", post(post_onboarding_owner))
         .route("/api/v1/sis-service/internal/tenants", get(get_by_lookup))
         .route("/api/v1/sis-service/internal/tenants/web-hosts", get(get_web_hosts))
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))

@@ -419,3 +419,178 @@ async fn web_host_pairs_follow_the_hosts_and_only_serving_tenants_list_them() {
     .await
     .unwrap();
 }
+
+/// ADR 0033 + ADR 0029 Decision 11: a tenant made by one-step onboarding is complete, a retry duplicates nothing,
+/// a refused onboarding leaves nothing behind, it can never take TENANT-001's hosts, staff domain or school ids, and
+/// nothing the new tenant (or its Owner) reads returns TENANT-001 data, nor the other way round.
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn onboarding_is_one_retry_safe_write_and_the_new_tenant_sees_nothing_of_tenant_001() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or("parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", password).await.unwrap();
+    let s = state(&g);
+    let k = uuid::Uuid::new_v4().simple().to_string()[..10].to_lowercase();
+    let big = k.to_uppercase();
+    // TENANT-001 as the migration registers it, with one school of its own.
+    let iiec_school = format!("SCH-I{big}");
+    g.run(query("CREATE (:School {school_id:$id, tenant_id:'TENANT-001', school_name:'IIEC test school', status:'active'})").param("id", iiec_school.clone()))
+        .await
+        .unwrap();
+    init(&g).await.unwrap();
+    let Json(iiec) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
+    let iiec_host = iiec["hosts"][0].as_str().unwrap().to_owned();
+    let iiec_domain = iiec["staffEmailDomains"][0].as_str().unwrap().to_owned();
+
+    let tenant = format!("TENANT-N{big}");
+    let (parent, learning, domain) = (format!("p{k}.twsi.school"), format!("l{k}.twsi.school"), format!("n{k}.example.id"));
+    let (school_a, school_b) = (format!("SCH-NA{big}"), format!("SCH-NB{big}"));
+    let body = |id_school: &str, hosts: Value, domains: Value, owner: &str| {
+        json!({
+            "tenant": {"expectedVersion": 0, "name": "Yayasan Baru", "entitlements": ["admissions", "learning"],
+                       "brand": {"displayName": "Sekolah Baru", "shortName": "Baru"},
+                       "hosts": hosts, "webHosts": [{"parent": parent, "learning": learning}], "staffEmailDomains": domains},
+            "schools": [{"schoolId": id_school, "name": "SMP Baru", "code": "SMPB", "gradeFrom": 7, "gradeTo": 9},
+                        {"schoolId": school_b, "name": "SMA Baru", "gradeFrom": 10, "gradeTo": 12}],
+            "owner": {"email": owner, "displayName": "Ibu Owner"},
+            "starterContent": "empty",
+        })
+    };
+    let onboard = |tenant: String, v: Value| {
+        let mut h = admin();
+        h.insert("x-platform-actor", HeaderValue::from_static("operator@cybe.test"));
+        put_onboarding(State(s.clone()), h, Path(tenant), Ok(Json(v)))
+    };
+    let owner_email = format!("owner@{domain}");
+    let good = body(&school_a, json!([parent, learning]), json!([domain]), &owner_email);
+
+    // Refusals leave nothing behind: the whole transaction rolls back, onboarding record included.
+    let before = snapshot(&g).await;
+    let refusals = [
+        (body(&school_a, json!([parent, learning, iiec_host]), json!([domain]), &owner_email), "HOST_TAKEN"),
+        (body(&school_a, json!([parent, learning]), json!([iiec_domain]), &format!("owner@{iiec_domain}")), "STAFF_EMAIL_DOMAIN_TAKEN"),
+        (body(&iiec_school, json!([parent, learning]), json!([domain]), &owner_email), "SCHOOL_ID_TAKEN"),
+    ];
+    for (refused, expected) in refusals {
+        assert_eq!(code(onboard(tenant.clone(), refused).await), (409, expected.into()));
+        assert_eq!(snapshot(&g).await, before, "{expected} left something behind");
+    }
+    // An existing tenant is never onboarded over (nor gets an onboarding record).
+    assert_eq!(code(onboard("TENANT-001".into(), good.clone()).await), (409, "TENANT_EXISTS".into()));
+    assert_eq!(snapshot(&g).await, before);
+    // Body checks: unknown field (a password) and an Owner outside the tenant's domains.
+    let mut with_password = good.clone();
+    with_password["owner"]["password"] = json!("secret");
+    assert_eq!(code(onboard(tenant.clone(), with_password).await), (400, "INVALID_INPUT".into()));
+    let outsider = body(&school_a, json!([parent, learning]), json!([domain]), &format!("owner@{iiec_domain}"));
+    assert_eq!(code(onboard(tenant.clone(), outsider).await), (400, "INVALID_INPUT".into()));
+
+    // One write: tenant (trial), both schools, the record and its audit entry.
+    let Json(made) = onboard(tenant.clone(), good.clone()).await.unwrap();
+    assert_eq!(made["replayed"], false);
+    assert_eq!(made["tenant"]["status"], "trial");
+    assert_eq!(made["tenant"]["version"], 1);
+    assert_eq!(made["tenant"]["webHosts"], json!([{"parent": parent, "learning": learning}]));
+    let schools: Vec<&str> = made["tenant"]["schools"].as_array().unwrap().iter().map(|s| s["schoolId"].as_str().unwrap()).collect();
+    assert_eq!(schools, [school_a.as_str(), school_b.as_str()]);
+    assert_eq!(made["onboarding"]["status"], "registry_created");
+    assert_eq!(made["onboarding"]["owner"]["email"], owner_email.as_str());
+    assert_eq!(made["onboarding"]["owner"]["staffMemberId"], Value::Null);
+    let mut rows = g
+        .execute(query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'tenant.onboarded'}) RETURN a.actor AS actor, a.schools AS schools").param("t", tenant.clone()))
+        .await
+        .unwrap();
+    let audit = rows.next().await.unwrap().unwrap();
+    assert_eq!(audit.get::<String>("actor").unwrap(), "operator@cybe.test");
+    assert_eq!(audit.get::<Vec<String>>("schools").unwrap(), [school_a.clone(), school_b.clone()]);
+    assert!(rows.next().await.unwrap().is_none(), "one audit entry");
+
+    // A retry of the same request is a replay: nothing written. Another request for the id is refused.
+    let after = snapshot(&g).await;
+    let Json(again) = onboard(tenant.clone(), good.clone()).await.unwrap();
+    assert_eq!(again["replayed"], true);
+    assert_eq!(snapshot(&g).await, after);
+    let mut changed = good.clone();
+    changed["tenant"]["name"] = json!("Yayasan Lain");
+    assert_eq!(code(onboard(tenant.clone(), changed).await), (409, "ONBOARDING_CONFLICT".into()));
+    // Until the Owner is recorded, a retry may correct the Owner (Auth refused the first email); audited.
+    let corrected_email = format!("kepala@{domain}");
+    let mut corrected = good.clone();
+    corrected["owner"]["email"] = json!(corrected_email);
+    let Json(fixed) = onboard(tenant.clone(), corrected.clone()).await.unwrap();
+    assert_eq!((fixed["replayed"].as_bool(), fixed["onboarding"]["owner"]["email"].as_str()), (Some(true), Some(corrected_email.as_str())));
+    assert_eq!(fixed["tenant"]["version"], 1, "the tenant itself is untouched");
+    let mut rows = g
+        .execute(query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'onboarding.owner_changed'}) RETURN a.after_owner_email AS after").param("t", tenant.clone()))
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<String>("after").unwrap(), corrected_email);
+    let good = corrected;
+
+    // The Owner step: recorded once; the same Owner again is a no-op, another Owner is refused.
+    let owner_staff = format!("staff_n{k}");
+    let step = |id: &str| {
+        let v = json!({"staffMemberId": id, "deliveryStatus": "link_requested"});
+        post_onboarding_owner(State(s.clone()), admin(), Path(tenant.clone()), Ok(Json(serde_json::from_value(v).unwrap())))
+    };
+    let Json(recorded) = step(&owner_staff).await.unwrap();
+    assert_eq!(recorded["status"], "owner_invited");
+    assert_eq!(recorded["owner"]["staffMemberId"], owner_staff.as_str());
+    step(&owner_staff).await.unwrap();
+    assert_eq!(code(step("staff_someone_else").await), (409, "ONBOARDING_CONFLICT".into()));
+    // Once recorded, the Owner can no longer be changed through onboarding; the same request still replays.
+    let mut late = good.clone();
+    late["owner"]["email"] = json!(format!("other@{domain}"));
+    assert_eq!(code(onboard(tenant.clone(), late).await), (409, "ONBOARDING_CONFLICT".into()));
+    assert_eq!(onboard(tenant.clone(), good.clone()).await.unwrap().0["replayed"], true);
+    let missing = post_onboarding_owner(State(s.clone()), admin(), Path("TENANT-001".into()),
+        Ok(Json(serde_json::from_value(json!({"staffMemberId": owner_staff, "deliveryStatus": "ready"})).unwrap()))).await;
+    assert_eq!(code(missing), (404, "ONBOARDING_NOT_FOUND".into()));
+    assert_eq!(code(get_onboarding(State(s.clone()), read(), Path(tenant.clone())).await), (401, "UNAUTHORIZED".into()), "platform token only");
+
+    // Isolation: every read of the new tenant names only its own data, and TENANT-001's reads are unchanged.
+    let lookup = |host: Option<&str>, domain: Option<&str>| {
+        let q = Lookup { host: host.map(Into::into), staff_email_domain: domain.map(Into::into) };
+        get_by_lookup(State(s.clone()), read(), Ok(Query(q)))
+    };
+    for found in [lookup(Some(&parent), None).await.unwrap().0, lookup(None, Some(&domain)).await.unwrap().0] {
+        assert_eq!(found["tenantId"], tenant.as_str());
+        let ids: Vec<&str> = found["schools"].as_array().unwrap().iter().map(|s| s["schoolId"].as_str().unwrap()).collect();
+        assert!(!ids.contains(&iiec_school.as_str()), "no TENANT-001 school in the new tenant");
+    }
+    assert_eq!(lookup(Some(&iiec_host), None).await.unwrap().0["tenantId"], "TENANT-001");
+    assert_eq!(lookup(None, Some(&iiec_domain)).await.unwrap().0["tenantId"], "TENANT-001");
+    let Json(iiec_now) = get_tenant(State(s.clone()), read(), Path("TENANT-001".into())).await.unwrap();
+    assert_eq!(iiec_now["version"], iiec["version"], "TENANT-001 untouched");
+    let Json(pairs) = get_web_hosts(State(s.clone()), read()).await.unwrap();
+    for pair in pairs["pairs"].as_array().unwrap() {
+        let mine = pair["parent"] == parent.as_str() || pair["learning"] == learning.as_str();
+        assert_eq!(mine, pair["tenantId"] == tenant.as_str(), "a pair belongs to exactly its tenant: {pair}");
+    }
+
+    // The new Owner (as Auth's Staff Directory writes it: tenantIds [new], no schools) reads only its tenant; a
+    // TENANT-001 Owner (no tenantIds) never reads the new tenant.
+    let staff = |id: &str, tenants: Vec<String>| {
+        query("CREATE (u:User {id:$id+'-user', staffMemberId:$id})-[:STAFF_MEMBER]->(:StaffMember {id:$id, membershipStatus:'ACTIVE', \
+               roles:['owner'], tenantIds:$tenants, schoolIds:[], teamIds:[]})")
+            .param("id", id)
+            .param("tenants", tenants)
+    };
+    let iiec_owner = format!("staff_i{k}");
+    g.run(staff(&owner_staff, vec![tenant.clone()])).await.unwrap();
+    g.run(staff(&iiec_owner, vec![])).await.unwrap();
+    let who = |id: &str| crate::handlers::auth_helper::AdminActor {
+        subject: format!("{id}-user"),
+        staff: id.to_owned(),
+        expires: chrono::Utc::now().timestamp() + 600,
+    };
+    let profile = |id: &str, t: &str| {
+        let (actor, t) = (who(id), t.to_owned());
+        let g = g.clone();
+        async move { repository::owner_profile(&g, &actor, &t).await.unwrap() }
+    };
+    assert_eq!(profile(&owner_staff, &tenant).await.unwrap()["tenantId"], tenant.as_str());
+    assert!(profile(&owner_staff, "TENANT-001").await.is_none(), "the new Owner never reads TENANT-001");
+    assert!(profile(&iiec_owner, &tenant).await.is_none(), "an IIEC Owner never reads the new tenant");
+    assert!(profile(&iiec_owner, "TENANT-001").await.is_some(), "positive control");
+}
