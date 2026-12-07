@@ -52,7 +52,7 @@ t.contact_phone AS contact_phone, t.contact_email AS contact_email, \
 coalesce(t.contact_address_lines, []) AS contact_address_lines, \
 t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa AS sign_in_google_mfa, \
 t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
-coalesce(t.web_hosts, []) AS web_hosts, t.version AS version, hosts, domains, \
+coalesce(t.web_hosts, []) AS web_hosts, t.default_locale AS default_locale, t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
@@ -98,6 +98,7 @@ fn view(row: &Row) -> Result<Value, Failure> {
         "hosts": row.get::<Vec<String>>("hosts").map_err(unavailable)?,
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
         "staffSignIn": sign_in,
+        "defaultLocale": text("default_locale")?,
         "webHosts": row.get::<Vec<String>>("web_hosts").map_err(unavailable)?.iter().filter_map(|p| web_host_json(p)).collect::<Vec<_>>(),
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
@@ -281,6 +282,9 @@ pub async fn save_tenant(graph: &Graph, tenant: &str, input: TenantInput, actor:
             if let Some(sign_in) = &input.staff_sign_in {
                 save_staff_sign_in(tx, &tenant, sign_in, actor.as_deref()).await?;
             }
+            if let Some(locale) = &input.default_locale {
+                save_default_locale(tx, &tenant, locale.as_deref(), actor.as_deref()).await?;
+            }
             if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
                 return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
             }
@@ -332,6 +336,19 @@ async fn save_staff_sign_in(tx: &mut Txn, tenant: &str, sign_in: &StaffSignIn, a
         .param("methods", sign_in.methods.clone())
         .param("google_mfa", sign_in.google_satisfies_mfa)
         .param("grace", sign_in.mfa_grace_until.clone())
+        .param("actor", actor.unwrap_or("platform-token"));
+    tx.run(q).await.map_err(unavailable)
+}
+
+/// Replaces (or with `None` clears) the default UI language; a change is audited with its before and after.
+async fn save_default_locale(tx: &mut Txn, tenant: &str, locale: Option<&str>, actor: Option<&str>) -> Result<(), Failure> {
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) WITH t, coalesce(t.default_locale, '') AS before \
+        SET t.default_locale=$locale \
+        WITH before WHERE before <> coalesce($locale, '') \
+        CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'default_locale.changed', \
+          before_locale:before, after_locale:coalesce($locale, ''), actor:$actor, at:datetime()})")
+        .param("tenant", tenant)
+        .param("locale", locale.map(str::to_owned))
         .param("actor", actor.unwrap_or("platform-token"));
     tx.run(q).await.map_err(unavailable)
 }

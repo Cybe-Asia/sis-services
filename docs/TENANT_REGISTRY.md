@@ -119,7 +119,8 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
   "staffEmailDomains": ["contoh.example.id"], // required, 1–10 unique DNS names, lower-cased; no wildcard, IP or `@`
   "staffSignIn": {"methods": ["password"],    // optional (ADR 0031); non-empty subset of "google", "password"
                   "googleSatisfiesMfa": false,// true only once the tenant's Workspace enforces 2-step verification
-                  "mfaGraceUntil": null}      // optional ISO date; only relaxes MFA enrolment after a Google sign-in
+                  "mfaGraceUntil": null},     // optional ISO date; only relaxes MFA enrolment after a Google sign-in
+  "defaultLocale": "en"                       // optional: "en" or "id"; null clears it, absent keeps it
 }
 ```
 
@@ -127,6 +128,12 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
 read answers the default: `TENANT-001` `{"methods":["google"],"googleSatisfiesMfa":true}`, every other tenant
 `{"methods":["password"],"googleSatisfiesMfa":false}`. A change writes a `TenantRegistryAudit`
 `staff_sign_in.changed` entry with before, after and the `X-Platform-Actor`. SMS/WhatsApp is never a staff method.
+
+`defaultLocale` is the UI language the web apps (Admin, Parent, Student, Teacher) show a user who has not saved a
+choice; the user's own choice always wins. Unset (`null`, as for `TENANT-001`) keeps each app's built-in default:
+Indonesian for Admin and Parent, English for Student and Teacher. A change writes a `TenantRegistryAudit`
+`default_locale.changed` entry (`before_locale`, `after_locale`, `""` = unset) with the `X-Platform-Actor`. Platform-only:
+the Owner profile PUT refuses it.
 
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
 tenant serves), `STAFF_EMAIL_DOMAIN_TAKEN` (with the `staffEmailDomain` another tenant owns), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts and staff email
@@ -154,7 +161,7 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
 - `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…}}`
-  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains` and `staffSignIn` are platform-only
+  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn` and `defaultLocale` are platform-only
   (they decide who can sign in, and how): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
@@ -198,7 +205,7 @@ unknown id, host or domain; the caller refuses the request. `200`:
             "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
             "contact": {"phone": null, "email": null, "addressLines": []}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"],
-  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null},
+  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "defaultLocale": null,
   "webHosts": [{"parent": "parent-staging.twsi.school", "learning": "lms-staging.twsi.school"}], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]

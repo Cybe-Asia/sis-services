@@ -162,6 +162,17 @@ pub struct TenantInput {
     /// stored pairs, so an older Console cannot clear them.
     #[serde(default)]
     pub web_hosts: Option<Vec<WebHostPair>>,
+    /// The UI language web apps show a user with no saved choice: `en` or `id`. Absent keeps the stored value;
+    /// `null` clears it, so each app falls back to its own default (IIEC today).
+    #[serde(default, deserialize_with = "present")]
+    pub default_locale: Option<Option<String>>,
+}
+
+pub const LOCALES: [&str; 2] = ["en", "id"];
+
+/// Tells a field sent as `null` (`Some(None)`) from one left out (`None`, via `#[serde(default)]`).
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// A Parent host and the Learning host it pairs with; both must be in the tenant's `hosts`.
@@ -269,6 +280,10 @@ impl TenantInput {
             web_hosts: match self.web_hosts {
                 Some(pairs) => Some(web_host_pairs(pairs, &hosts)?),
                 None => None,
+            },
+            default_locale: match self.default_locale {
+                Some(Some(l)) => Some(Some(LOCALES.contains(&l.as_str()).then_some(l)?)),
+                other => other,
             },
             hosts,
         })
@@ -506,6 +521,22 @@ mod tests {
     }
 
     #[test]
+    fn default_locale_is_en_or_id_null_clears_and_absent_keeps() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            tenant(v)
+        };
+        assert_eq!(base(json!({})).unwrap().default_locale, None, "absent keeps the stored value");
+        assert_eq!(base(json!({"defaultLocale":null})).unwrap().default_locale, Some(None), "null clears it");
+        assert_eq!(base(json!({"defaultLocale":"en"})).unwrap().default_locale, Some(Some("en".into())));
+        assert_eq!(base(json!({"defaultLocale":"id"})).unwrap().default_locale, Some(Some("id".into())));
+        for bad in [json!("EN"), json!("fr"), json!(""), json!("en-CA"), json!(1)] {
+            assert!(base(json!({"defaultLocale":bad.clone()})).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn profile_input_takes_name_and_brand_only() {
         let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
         assert!(profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"primaryColor":"#112233"}})).is_some());
@@ -518,6 +549,7 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","hosts":["b.example.id"]}),
             json!({"expectedVersion":3,"name":"X","staffEmailDomains":["b.example.id"]}),
             json!({"expectedVersion":3,"name":"X","staffSignIn":{"methods":["password"],"googleSatisfiesMfa":true}}),
+            json!({"expectedVersion":3,"name":"X","defaultLocale":"en"}),
             json!({"expectedVersion":0,"name":"X"}),
             json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
             json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),

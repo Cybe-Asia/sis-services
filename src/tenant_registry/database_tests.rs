@@ -74,6 +74,7 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(iiec["status"], "active");
     assert_eq!(iiec["version"], 3, "0010 registers it, 0011 fills the letterhead fields, 0012 the staff domain");
     assert_eq!(iiec["staffEmailDomains"], json!(["iiec.school"]));
+    assert_eq!(iiec["defaultLocale"], Value::Null, "IIEC keeps each web app's own default language");
     assert_eq!(
         iiec["staffSignIn"],
         json!({"methods":["google"],"googleSatisfiesMfa":true,"mfaGraceUntil":null}),
@@ -352,6 +353,32 @@ async fn an_entitlements_change_is_audited_with_its_operator() {
     let row = rows.next().await.unwrap().unwrap();
     assert_eq!(row.get::<i64>("n").unwrap(), 1, "an unchanged setting writes no entry");
     assert_eq!(row.get::<Vec<String>>("who").unwrap(), vec!["op@cybe.tech".to_string()]);
+
+    // Default UI language: unset reads null; `en` is stored and audited; absent keeps it; null clears it.
+    assert_eq!(kept["defaultLocale"], Value::Null);
+    let mut with_locale = body(current(&kept), json!([]));
+    with_locale["defaultLocale"] = json!("en");
+    let Json(english) = put(Some("op@cybe.tech"), with_locale).await.unwrap();
+    assert_eq!(english["defaultLocale"], "en");
+    let Json(still) = put(None, body(current(&english), json!([]))).await.unwrap();
+    assert_eq!(still["defaultLocale"], "en", "absent keeps the stored language");
+    let mut cleared = body(current(&still), json!([]));
+    cleared["defaultLocale"] = Value::Null;
+    let Json(cleared) = put(Some("op@cybe.tech"), cleared).await.unwrap();
+    assert_eq!(cleared["defaultLocale"], Value::Null, "null clears it");
+    let mut rows = g
+        .execute(
+            query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'default_locale.changed'}) \
+                RETURN a.before_locale AS b, a.after_locale AS f ORDER BY a.at")
+                .param("t", tenant.as_str()),
+        )
+        .await
+        .unwrap();
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        changes.push((row.get::<String>("b").unwrap(), row.get::<String>("f").unwrap()));
+    }
+    assert_eq!(changes, [("".to_string(), "en".to_string()), ("en".to_string(), "".to_string())]);
     g.run(
         query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d DETACH DELETE n")
             .param("t", tenant.as_str())
