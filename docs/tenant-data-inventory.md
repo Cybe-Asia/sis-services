@@ -29,7 +29,7 @@ Postgres table named in source has no row here. Checked against source on 2026-1
 | `Guardian` | yes | `tenant_id` | yes | 4 | Also `school_id`; child of Student via HAS_GUARDIAN. |
 | `StudentBiodataAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SISEnrollmentAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
-| `SISEnrollmentHandover` | yes | `tenant_id` | yes | 4 | Tenant/school set only when the handover succeeds; a version-0 lock row has only `student_id` (see Gaps). |
+| `SISEnrollmentHandover` | yes | `tenant_id` | yes | 4 | Also `school_id`; set when the lock row is created (2026-12-07), older version-0 rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `SISEnrolmentPeriod` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SISEnrolmentHistoryBackfill` | yes | `none — platform` | no — derived | never | Run report of an operator backfill across all tenants (counts, class ids). |
 | `SISAcademicAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
@@ -40,21 +40,21 @@ Postgres table named in source has no row here. Checked against source on 2026-1
 | `AcademicNomenclature` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `AcademicNomenclatureKind` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `AcademicNomenclatureAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
-| `AcademicNomenclatureReceipt` | yes | `GAP — tenant only inside key` | no — derived | 2 | Idempotency receipt, key `actor\|tenant\|school\|command` (`academic_nomenclature/repository.rs:598`). |
+| `AcademicNomenclatureReceipt` | yes | `tenant_id` | no — derived | 2 | Also `school_id`; idempotency receipt, key `actor\|tenant\|school\|command` (read by key); older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `AcademicNomenclatureNormalisation` | yes | `none — platform` | no — derived | never | Run report of the operator normaliser across all tenants. |
 | `AcademicStaffingAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
-| `AcademicStaffingReceipt` | yes | `GAP — tenant only inside key` | no — derived | 2 | Idempotency receipt, key `actor\|tenant\|school\|command` (`academic_staffing/repository.rs:167`). |
+| `AcademicStaffingReceipt` | yes | `tenant_id` | no — derived | 2 | Also `school_id`; idempotency receipt, key `actor\|tenant\|school\|command` (read by key); older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `AcademicSubjectPlan` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `TeachingAssignment` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `AuthorizationAssignment` | yes | `tenant_id` | yes | 4 | Also `school_id` for school scopes. |
 | `AuthorizationAudit` | yes | `tenant_id` | yes | 4 | |
-| `AuthorizationReceipt` | yes | `GAP — tenant only inside key` | no — derived | 2 | Idempotency receipt, key `actor\|tenant\|command` (`authorization/commands.rs:155`). |
+| `AuthorizationReceipt` | yes | `tenant_id` | no — derived | 2 | Idempotency receipt, key `actor\|tenant\|command` (read by key); older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `AuthorizationRoleTemplate` | yes | `tenant_id` | yes | 4 | Tenant's own role templates; no platform templates stored. |
 | `AuthorizationRoleTemplateVersion` | yes | `tenant_id` | yes | 4 | |
 | `AuthorizationTenantState` | yes | `tenant_id` | no — derived | 2 | Version/lock counter per tenant. |
 | `EducationCalendarEntry` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `EducationCalendarAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
-| `EducationCalendarLock` | yes | `GAP — tenant only inside key` | no — derived | 2 | Lock, key `{tenant}\|{school}` (`education_calendar/repository.rs:67`, `learning_access/timetable/repository.rs:94`). |
+| `EducationCalendarLock` | yes | `tenant_id` | no — derived | 2 | Also `school_id`; lock, key `{tenant}\|{school}`, both set on every lock; older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `ExtraCurricularActivity` | yes | `tenant_id` | yes | 4 | Also `school_id`; `key` = `tenant\|school\|year\|id`. |
 | `ExtraCurricularEnrollment` | yes | `parent: ExtraCurricularActivity via activity_key` | yes | 3 | |
 | `ExtraCurricularAttendance` | yes | `parent: ExtraCurricularActivity via activity_key` | yes | 3 | |
@@ -81,16 +81,16 @@ Postgres table named in source has no row here. Checked against source on 2026-1
 | `SchoolArticle` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SchoolArticleAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SchoolArticleCover` | yes | `tenant_id` | yes | 3 | Also `school_id`; object at `object_key`, deleted at step 1; exported as file. |
-| `SchoolArticleLock` | yes | `GAP — tenant only inside key` | no — derived | 2 | Lock, key `{tenant}\|{school}` (`school_articles/repository.rs:76`). |
+| `SchoolArticleLock` | yes | `tenant_id` | no — derived | 2 | Also `school_id`; lock, key `{tenant}\|{school}`, both set on every lock; older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `SchoolArticlePush` | yes | `parent: SchoolArticle via key` | yes | 3 | Push claim/recipient count. |
 | `SchoolArticleView` | yes | `parent: SchoolArticle via article_key` | yes | 3 | Who read an article. |
 | `SchoolBroadcast` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SchoolNotice` | yes | `parent: User via HAS_SCHOOL_NOTICE` | yes | 3 | Parent inbox notice (broadcast, request review, safety report); User is auth's (Parent `tenantId`, missing = TENANT-001). |
 | `SchoolPublishedRecord` | yes | `parent: Section via FOR_SECTION` | yes | 4 | Key starts with `section_id`. |
-| `SchoolRsvp` | yes | `GAP — key only (user\|student\|record)` | yes | 3 | No property or relationship to the record (`school_portal/repository/parent.rs:97,113`). |
+| `SchoolRsvp` | yes | `tenant_id` | yes | 3 | Also `school_id`, `record_key` (from the record's Section); key `user\|student\|record`; reads require the Section's tenant (missing = TENANT-001); older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `SchoolAssessmentGradeImport` | yes | `parent: SchoolPublishedRecord via PUBLISHED_AS` | yes | 3 | Key starts with `school\|tenant`. |
 | `SchoolAssessmentGradeReceipt` | yes | `parent: SchoolAssessmentGradeImport via import_key` | no — derived | 2 | Idempotency receipt. |
-| `SchoolPortalAudit` | yes | `GAP — kinds preferences/block_identity_link lack tenant_id` | yes | 4 | Every other kind carries `tenant_id` + `school_id`. |
+| `SchoolPortalAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`, except kinds `preferences`/`block_identity_link` (Parent-wide: tenant of the User); older rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
 | `SafetyEvent` | yes | `tenant_id` | yes | 4 | Also `school_id`; `media_id` refers to surveillance media not stored by SIS. |
 | `SafetyReport` | yes | `tenant_id` | yes | 4 | Also `school_id`; photo base64 on the node. |
 | `SafetyReportNote` | yes | `parent: SafetyReport via ON` | yes | 3 | |
@@ -144,18 +144,8 @@ Labels built with `format!` or consts; every one resolves to a label already in 
 
 ## Gaps
 
-- Idempotency receipts `AcademicNomenclatureReceipt` (`src/academic_nomenclature/repository.rs:598`),
-  `AcademicStaffingReceipt` (`src/academic_staffing/repository.rs:167`), `AuthorizationReceipt`
-  (`src/authorization/commands.rs:155`): tenant only inside `key`. Fix: add `tenant_id` (and `school_id` where the
-  writer has one) to the CREATE + additive backfill from `split(key,'|')[1]`.
-- Locks `EducationCalendarLock` (`src/education_calendar/repository.rs:67`, `src/learning_access/timetable/repository.rs:94`)
-  and `SchoolArticleLock` (`src/school_articles/repository.rs:76`): key `{tenant}|{school}` only. Fix:
-  `ON CREATE SET l.tenant_id=$tenant, l.school_id=$school` + backfill from the key.
-- `SchoolRsvp` (`src/school_portal/repository/parent.rs:97,113`): key only. Fix: `SET reply.record_key=r.key,
-  reply.school_id=sec.school_id, reply.tenant_id=sec.tenant_id` + backfill by matching the key suffix to
-  `SchoolPublishedRecord.key`.
-- `SchoolPortalAudit` kinds `preferences` (`src/school_portal/repository/parent.rs:67`) and `block_identity_link`
-  (`src/school_portal/block_identity.rs:95`): only `actor_id`. Fix: set `tenant_id:coalesce(u.tenantId,'TENANT-001')`
-  in both CREATEs + backfill through `User.id`.
-- `SISEnrollmentHandover` version-0 lock row (`src/enrollment_handover/repository.rs:86`): tenant/school set only on
-  success. Fix: `ON CREATE SET h.tenant_id=$tenant, h.school_id=$school` (both are request parameters).
+None open. Closed 2026-12-07 (branch `fix/tenant-ownership-gaps-20261207`): receipts, `EducationCalendarLock`,
+`SchoolArticleLock`, `SchoolRsvp`, `SchoolPortalAudit` (`preferences`, `block_identity_link`) and the
+`SISEnrollmentHandover` lock row now carry `tenant_id` (and `school_id` where the writer has one). Rows written before
+that are filled by `docs/tenant-backfill/20261207-tenant-ownership-gaps.{dryrun,apply}.cypher` (prepared, not run).
+Two-tenant test: `tenancy::isolation_tests::derived_rows_carry_their_tenant`.

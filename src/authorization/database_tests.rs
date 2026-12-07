@@ -928,6 +928,12 @@ async fn authorization_graph_commands_guardrails_reads_and_audit() {
         .await
         .unwrap();
     assert_eq!(audit["entries"].as_array().unwrap().len(), 10);
+    // ADR 0035: every receipt carries the tenant (and school) its key names.
+    assert!(count(&g, "MATCH(r:AuthorizationReceipt) RETURN count(r) AS n").await > 0);
+    assert_eq!(
+        count(&g, "MATCH(r:AuthorizationReceipt) WHERE r.tenant_id IS NULL OR r.tenant_id<>split(r.key,'|')[1] RETURN count(r) AS n").await,
+        0
+    );
 }
 
 /// Slice 5: what Learning reads for school and subject roles, pinned to one school.

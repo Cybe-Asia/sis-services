@@ -83,7 +83,7 @@ pub async fn execute(graph: &Graph, actor: &Actor, c: &Command) -> Result<Receip
         if pre.next(&mut tx).await.map_err(|_|Error::Unavailable)?.is_some(){return Err(Error::Denied);}
         drop(pre);
         // All shared write locks are held before the final fresh authority read.
-        tx.run(parameters("MERGE(h:SISEnrollmentHandover {student_id:$student}) ON CREATE SET h.version=0 SET h.lock=coalesce(h.lock,0)+1 WITH h MATCH(s:Student {studentId:$student}) SET s.sis_enrollment_lock=coalesce(s.sis_enrollment_lock,0)+1 WITH h,s MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) SET sec.sis_enrollment_lock=coalesce(sec.sis_enrollment_lock,0)+1",actor,c)).await.map_err(|_|Error::Unavailable)?;
+        tx.run(parameters("MERGE(h:SISEnrollmentHandover {student_id:$student}) ON CREATE SET h.version=0,h.tenant_id=$tenant,h.school_id=$school SET h.lock=coalesce(h.lock,0)+1 WITH h MATCH(s:Student {studentId:$student}) SET s.sis_enrollment_lock=coalesce(s.sis_enrollment_lock,0)+1 WITH h,s MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) SET sec.sis_enrollment_lock=coalesce(sec.sis_enrollment_lock,0)+1",actor,c)).await.map_err(|_|Error::Unavailable)?;
         let request=serde_json::to_string(c).map_err(|_|Error::Unavailable)?;
         let q=parameters(&format!("{FAMILY}{CURRENT}{}",CREATE.replace("/*ENROL*/",&super::enrolment::create("handover","admission_handover"))),actor,c).param("request",request).param("handover",format!("SISHAND-{}",uuid::Uuid::new_v4()));
         let (q,_)=super::enrolment::parameters(q,&c.school_id,&c.year_group,&c.academic_year);

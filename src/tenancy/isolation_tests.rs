@@ -213,3 +213,222 @@ async fn same_email_parent_of_another_tenant_never_reaches_the_lead() {
     assert_eq!(parents(format!("{tag}-one")).await, vec![format!("{tag}-one")]);
     g.run(query("MATCH(n {iso:$tag}) DETACH DELETE n").param("tag", tag.as_str())).await.unwrap();
 }
+
+/// ADR 0035 ownership gaps (2026-12-07): locks, Parent replies and Parent audits written for tenant A and
+/// tenant B under the same ids carry their own tenant, B's Parent reads and answers nothing of A's, and the
+/// prepared backfill gives keyless rows of either tenant back their owner.
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn derived_rows_carry_their_tenant() {
+    use crate::school_portal::model::{ParentPreferences, Rsvp};
+    use crate::school_portal::repository as portal;
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert!(
+        uri.starts_with("127.0.0.1:"),
+        "a disposable local graph only"
+    );
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password")
+        .await
+        .unwrap();
+    let tag = format!("iso{}", uuid::Uuid::new_v4().simple());
+    let tenant_b = format!("TB-{}", &tag[3..15]).to_uppercase();
+    let school = format!("{tag}-school");
+    let tenants = [LEGACY_TENANT_ID.to_string(), tenant_b.clone()];
+
+    // The same school id locked by both tenants: two lock rows, each with its own tenant and school.
+    for tenant in &tenants {
+        let mut tx = g.start_txn().await.unwrap();
+        assert!(crate::learning_access::timetable::repository::lock_school(
+            &mut tx, &school, tenant
+        )
+        .await
+        .is_ok());
+        tx.commit().await.unwrap();
+    }
+    let mut rows = g
+        .execute(query("MATCH(l:EducationCalendarLock) WHERE l.school_id=$school RETURN l.tenant_id AS tenant,l.key AS key").param("school", school.as_str()))
+        .await
+        .unwrap();
+    let mut locks = vec![];
+    while let Some(row) = rows.next().await.unwrap() {
+        locks.push((
+            row.get::<String>("tenant").unwrap(),
+            row.get::<String>("key").unwrap(),
+        ));
+    }
+    locks.sort();
+    let mut expected_locks: Vec<_> = tenants
+        .iter()
+        .map(|t| (t.clone(), format!("{t}|{school}")))
+        .collect();
+    expected_locks.sort();
+    assert_eq!(locks, expected_locks);
+
+    // One Parent per tenant (A = TENANT-001 without tenant properties, as today); each class received an
+    // announcement with the same id that asks for approval.
+    let payload = r#"{"kind":"announcement","id":"ann-1","title":"Trip","body":"Permission","note":"","priority":"normal","approval":true,"due_date":null,"due_time":null}"#;
+    for (side, tenant) in [("a", None), ("b", Some(tenant_b.as_str()))] {
+        g.run(query("CREATE(u:User {id:$tag+'-u'+$side,email:$tag+$side+'@example.test',role:'parent',iso:$tag})-[:HAS_APPLICATION]->(l:Lead {lead_id:$tag+'-l'+$side,email:$tag+$side+'@example.test',status:'verified',iso:$tag})-[:HAS_STUDENT]->(s:Student {studentId:$tag+'-k'+$side,iso:$tag})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$school,tenant_id:$owner,iso:$tag})-[:ENROLLED_IN]->(sec:Section {section_id:$tag+'-sec'+$side,status:'active',school_id:$school,tenant_id:$owner,iso:$tag}) \
+            CREATE(:SchoolPublishedRecord {key:sec.section_id+'|announcement|ann-1',kind:'announcement',student_id:'',payload:$payload,created_at:datetime(),iso:$tag})-[:FOR_SECTION]->(sec) \
+            FOREACH(t IN CASE WHEN $legacy THEN [] ELSE [$owner] END | SET u.tenantId=t,l.tenant_id=t)")
+            .param("tag", tag.as_str()).param("side", side).param("school", school.as_str()).param("owner", tenant.unwrap_or(LEGACY_TENANT_ID)).param("legacy", tenant.is_none()).param("payload", payload))
+            .await
+            .unwrap();
+    }
+    let (ua, ub, ka, kb) = (
+        format!("{tag}-ua"),
+        format!("{tag}-ub"),
+        format!("{tag}-ka"),
+        format!("{tag}-kb"),
+    );
+    let answer = |student: &str, response: &str| Rsvp {
+        student_id: student.into(),
+        response: response.into(),
+    };
+    assert!(portal::rsvp(&g, &ua, "ann-1", &answer(&ka, "approved"))
+        .await
+        .unwrap());
+    assert!(portal::rsvp(&g, &ub, "ann-1", &answer(&kb, "rejected"))
+        .await
+        .unwrap());
+    // B's Parent naming A's child answers nothing.
+    assert!(!portal::rsvp(&g, &ub, "ann-1", &answer(&ka, "rejected"))
+        .await
+        .unwrap());
+    assert!(portal::mark_read(&g, &ub, "ann-1").await.unwrap());
+    let prefs = ParentPreferences {
+        version: 0,
+        locale: "en".into(),
+        theme: "system".into(),
+        notifications: true,
+        notification_categories: None,
+    };
+    assert!(portal::preferences(&g, &ua, &prefs).await.unwrap());
+    assert!(portal::preferences(&g, &ub, &prefs).await.unwrap());
+
+    let owned = |g: Graph, tag: String| async move {
+        let mut rows = g
+            .execute(query("MATCH(r:SchoolRsvp) WHERE r.key STARTS WITH $tag RETURN r.key AS key,r.tenant_id AS tenant,r.school_id AS school,r.record_key AS record ORDER BY key").param("tag", tag.as_str()))
+            .await
+            .unwrap();
+        let mut out = vec![];
+        while let Some(r) = rows.next().await.unwrap() {
+            out.push([
+                r.get::<String>("key").unwrap(),
+                r.get::<String>("tenant").unwrap(),
+                r.get::<String>("school").unwrap(),
+                r.get::<String>("record").unwrap(),
+            ]);
+        }
+        let mut audits = g
+            .execute(query("MATCH(a:SchoolPortalAudit {kind:'preferences'}) WHERE a.actor_id STARTS WITH $tag RETURN a.tenant_id AS tenant ORDER BY a.actor_id").param("tag", tag.as_str()))
+            .await
+            .unwrap();
+        let mut audit = vec![];
+        while let Some(r) = audits.next().await.unwrap() {
+            audit.push(r.get::<String>("tenant").unwrap());
+        }
+        (out, audit)
+    };
+    let expected = (
+        vec![
+            [
+                format!("{ua}|{ka}|{tag}-seca|announcement|ann-1"),
+                LEGACY_TENANT_ID.to_string(),
+                school.clone(),
+                format!("{tag}-seca|announcement|ann-1"),
+            ],
+            [
+                format!("{ub}|{kb}|{tag}-secb|announcement|ann-1"),
+                tenant_b.clone(),
+                school.clone(),
+                format!("{tag}-secb|announcement|ann-1"),
+            ],
+        ],
+        tenants.to_vec(),
+    );
+    assert_eq!(owned(g.clone(), tag.clone()).await, expected);
+
+    let shown = |g: Graph, sub: String| async move {
+        let snapshot = portal::parent_snapshot(&g, &sub).await.unwrap();
+        snapshot["announcements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["studentId"].as_str().unwrap().to_string(),
+                    a["response"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(g.clone(), ua.clone()).await,
+        vec![(ka.clone(), "approved".to_string())]
+    );
+    assert_eq!(
+        shown(g.clone(), ub.clone()).await,
+        vec![(kb.clone(), "rejected".to_string())]
+    );
+
+    // Rows written before the fix have no tenant: A's still count as TENANT-001, B's stay hidden from B
+    // until the prepared backfill gives them back their tenant.
+    g.run(query("MATCH(n) WHERE (n:SchoolRsvp AND n.key STARTS WITH $tag) OR (n:EducationCalendarLock AND n.school_id=$school) OR (n:SchoolPortalAudit AND n.actor_id STARTS WITH $tag) REMOVE n.tenant_id,n.school_id,n.record_key")
+        .param("tag", tag.as_str()).param("school", school.as_str()))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(g.clone(), ua.clone()).await,
+        vec![(ka.clone(), "approved".to_string())]
+    );
+    assert_eq!(
+        shown(g.clone(), ub.clone()).await,
+        vec![(kb.clone(), String::new())]
+    );
+    let backfill = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/tenant-backfill/20261207-tenant-ownership-gaps.apply.cypher"
+    ))
+    .unwrap();
+    let statements: String = backfill
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for _ in 0..2 {
+        // Twice: the second run changes nothing.
+        for statement in statements
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            g.run(query(statement)).await.unwrap();
+        }
+    }
+    assert_eq!(owned(g.clone(), tag.clone()).await, expected);
+    assert_eq!(
+        shown(g.clone(), ub.clone()).await,
+        vec![(kb.clone(), "rejected".to_string())]
+    );
+    let mut locks = g
+        .execute(query("MATCH(l:EducationCalendarLock) WHERE l.key ENDS WITH '|'+$school RETURN collect(l.tenant_id+'|'+l.school_id=l.key) AS ok").param("school", school.as_str()))
+        .await
+        .unwrap();
+    assert_eq!(
+        locks
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<Vec<bool>>("ok")
+            .unwrap(),
+        vec![true, true]
+    );
+    drop(locks);
+
+    g.run(query("MATCH(n) WHERE n.iso=$tag OR (n:SchoolRsvp AND n.key STARTS WITH $tag) OR (n:EducationCalendarLock AND n.key ENDS WITH '|'+$school) OR (n:SchoolPortalAudit AND n.actor_id STARTS WITH $tag) DETACH DELETE n")
+        .param("tag", tag.as_str()).param("school", school.as_str()))
+        .await
+        .unwrap();
+}

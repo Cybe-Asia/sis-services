@@ -283,6 +283,12 @@ async fn lifecycle_audience_and_one_view_per_family() {
     let row = audit.next().await.unwrap().unwrap();
     assert_eq!(row.get::<Vec<String>>("roles").unwrap(), ["staff"]);
     drop(audit);
+    // ADR 0035: the school lock carries the tenant and school its key names.
+    let mut locks=graph.execute(query("MATCH(l:SchoolArticleLock) WHERE l.key STARTS WITH $prefix RETURN count(l) AS n,count(CASE WHEN l.tenant_id+'|'+l.school_id=l.key THEN 1 END) AS owned").param("prefix",format!("{key}|{key}"))).await.unwrap();
+    let row = locks.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<i64>("n").unwrap(), 1);
+    assert_eq!(row.get::<i64>("owned").unwrap(), 1);
+    drop(locks);
     graph
         .run(
             query("MATCH(n:SchoolArticle {school_id:$key}) DETACH DELETE n")

@@ -495,6 +495,12 @@ async fn subject_plans_and_assignments_are_revisioned_audited_and_grant_learning
         .find(|t| t.staff_member_id == "t2")
         .unwrap();
     assert_eq!(budi.planned_periods, 2);
+    // ADR 0035: every receipt carries the tenant (and school) its key names.
+    assert!(count(&g, "MATCH(r:AcademicStaffingReceipt) RETURN count(r) AS n").await > 0);
+    assert_eq!(
+        count(&g, "MATCH(r:AcademicStaffingReceipt) WHERE r.tenant_id IS NULL OR [r.tenant_id,r.school_id]<>split(r.key,'|')[1..3] RETURN count(r) AS n").await,
+        0
+    );
 }
 
 fn weights(body: &str) -> super::weights::Change {

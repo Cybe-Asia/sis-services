@@ -440,6 +440,19 @@ async fn nomenclature_seeds_per_school_and_saves_are_revisioned_audited_and_capa
             .1
             .is_none()
     );
+    // ADR 0035: every receipt carries the tenant (and school) its key names.
+    assert!(
+        count(
+            &g,
+            "MATCH(r:AcademicNomenclatureReceipt) RETURN count(r) AS n"
+        )
+        .await
+            > 0
+    );
+    assert_eq!(
+        count(&g, "MATCH(r:AcademicNomenclatureReceipt) WHERE r.tenant_id IS NULL OR [r.tenant_id,r.school_id]<>split(r.key,'|')[1..3] RETURN count(r) AS n").await,
+        0
+    );
 }
 
 #[tokio::test]

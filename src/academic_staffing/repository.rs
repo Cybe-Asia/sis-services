@@ -164,8 +164,10 @@ macro_rules! guarded {
             }
             let $tx = &mut tx;
             let value: Value = $work.await?;
-            $tx.run(query("CREATE(:AcademicStaffingReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,created_at:datetime()})")
+            $tx.run(query("CREATE(:AcademicStaffingReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,tenant_id:$tenant,school_id:$school,created_at:datetime()})")
                 .param("key", w.receipt())
+                .param("tenant", w.tenant)
+                .param("school", w.school)
                 .param("fingerprint", $fingerprint)
                 .param("result", value.to_string())
                 .param("actor", w.actor))

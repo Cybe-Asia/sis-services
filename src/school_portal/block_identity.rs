@@ -92,7 +92,7 @@ pub async fn link(
     if !valid(&v, &sub) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
-    let q = query(&format!("MATCH(u:User {{id:$sub}})-[:HAS_APPLICATION]->(l:Lead)-[:HAS_STUDENT]->(:Student) WHERE {PARENT_ELIGIBLE} WITH DISTINCT u MERGE(u)-[:HAS_BLOCK_IDENTITY]->(b:ParentBlockIdentity) SET b.did=$did,b.presentation=$presentation,b.linked_at=datetime() CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:'block_identity_link',created_at:datetime()}}) RETURN true AS saved"))
+    let q = query(&format!("MATCH(u:User {{id:$sub}})-[:HAS_APPLICATION]->(l:Lead)-[:HAS_STUDENT]->(:Student) WHERE {PARENT_ELIGIBLE} WITH DISTINCT u MERGE(u)-[:HAS_BLOCK_IDENTITY]->(b:ParentBlockIdentity) SET b.did=$did,b.presentation=$presentation,b.linked_at=datetime() CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:'block_identity_link',tenant_id:coalesce(u.tenantId,'TENANT-001'),created_at:datetime()}}) RETURN true AS saved"))
         .param("sub", sub)
         .param("did", v.did)
         .param("presentation", v.verifiable_presentation)

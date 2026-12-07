@@ -595,8 +595,10 @@ pub async fn save(
             return Ok((replayed, true));
         }
         let value = apply(&mut tx, w, kind, change).await?;
-        tx.run(query("CREATE(:AcademicNomenclatureReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,created_at:datetime()})")
+        tx.run(query("CREATE(:AcademicNomenclatureReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,tenant_id:$tenant,school_id:$school,created_at:datetime()})")
             .param("key", receipt(w))
+            .param("tenant", w.tenant)
+            .param("school", w.school)
             .param("fingerprint", fingerprint.as_str())
             .param("result", value.to_string())
             .param("actor", w.actor))

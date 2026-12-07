@@ -178,7 +178,8 @@ async fn parent_notification_categories_are_stored_derived_and_compatible() {
                 "actor_id".to_string(),
                 "created_at".to_string(),
                 "id".to_string(),
-                "kind".to_string()
+                "kind".to_string(),
+                "tenant_id".to_string()
             ]
         )
     );

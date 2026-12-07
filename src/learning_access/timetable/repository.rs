@@ -91,7 +91,7 @@ pub(crate) async fn one(tx: &mut Txn, q: Query) -> Result<Option<Row>, Failure> 
     Ok(row)
 }
 pub(crate) async fn lock_school(tx: &mut Txn, school: &str, tenant: &str) -> Result<(), Failure> {
-    one(tx,query("MERGE(l:EducationCalendarLock {key:$lock}) ON CREATE SET l.version=0 SET l.version=l.version+1 RETURN l.key AS key").param("lock",format!("{tenant}|{school}"))).await?.ok_or_else(||failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    one(tx,query("MERGE(l:EducationCalendarLock {key:$lock}) ON CREATE SET l.version=0 SET l.version=l.version+1,l.tenant_id=$tenant,l.school_id=$school RETURN l.key AS key").param("lock",format!("{tenant}|{school}")).param("tenant",tenant).param("school",school)).await?.ok_or_else(||failure(StatusCode::SERVICE_UNAVAILABLE))?;
     Ok(())
 }
 pub(crate) async fn lock_teacher(tx: &mut Txn, teacher: &str) -> Result<(), Failure> {

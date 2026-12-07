@@ -152,8 +152,9 @@ macro_rules! transact {
                 .await?
                 .ok_or_else(|| unavailable("No tenant state"))?;
             value["authorizationVersion"] = json!(get::<i64>(&version, "version")?);
-            run(&mut tx, query("CREATE(:AuthorizationReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,created_at:datetime()})")
+            run(&mut tx, query("CREATE(:AuthorizationReceipt {key:$key,fingerprint:$fingerprint,result:$result,actor_id:$actor,tenant_id:$tenant,created_at:datetime()})")
                 .param("key", w.receipt())
+                .param("tenant", w.tenant)
                 .param("fingerprint", fingerprint)
                 .param("result", value.to_string())
                 .param("actor", w.actor))

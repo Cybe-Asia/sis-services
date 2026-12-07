@@ -15,7 +15,7 @@ pub async fn parent_snapshot(graph: &Graph, sub: &str) -> Result<Value, Error> {
     }
     let mut published = vec![];
     for kind in ["event", "project", "grade", "report"] {
-        let mut records=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE (r.student_id='' OR r.student_id=s.studentId) AND r.kind=$kind OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response ORDER BY created DESC LIMIT 100")).param("sub",sub).param("kind",kind)).await?;
+        let mut records=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE (r.student_id='' OR r.student_id=s.studentId) AND r.kind=$kind OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) WHERE coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response ORDER BY created DESC LIMIT 100")).param("sub",sub).param("kind",kind)).await?;
         while let Some(r) = records.next().await? {
             let raw: String = r.get("payload")?;
             published.push(json!({"studentId":r.get::<String>("student")?,"content":serde_json::from_str::<Value>(&raw)?,"createdAt":r.get::<String>("created")?,"response":r.get::<String>("response").ok()}));
@@ -23,7 +23,7 @@ pub async fn parent_snapshot(graph: &Graph, sub: &str) -> Result<Value, Error> {
     }
     // Class announcements per child, with this Parent's own answer and read mark. They travel apart
     // from `records`, so a client that predates them keeps reading the snapshot.
-    let mut posted=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response,reply.read_at IS NOT NULL AS read ORDER BY created DESC LIMIT 100")).param("sub",sub)).await?;
+    let mut posted=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) WHERE coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response,reply.read_at IS NOT NULL AS read ORDER BY created DESC LIMIT 100")).param("sub",sub)).await?;
     let mut announcements = vec![];
     while let Some(r) = posted.next().await? {
         let raw: String = r.get("payload")?;
@@ -64,7 +64,7 @@ pub async fn preferences(
     // Every save writes the single switch and the three categories together, so they never
     // disagree after a save by this release.
     let (notifications, categories) = input.notification_switches();
-    let q=query(&format!("{} WITH DISTINCT u WHERE coalesce(u.school_preferences_version,0)=$version SET u.school_preferences_version=$version+1,u.school_locale=$locale,u.school_theme=$theme,u.school_notifications=$notifications,u.school_notify_class_schedule=$class_schedule,u.school_notify_announcements=$announcements,u.school_notify_messages=$messages CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:'preferences',created_at:datetime()}}) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("version",i64::from(input.version)).param("locale",input.locale.clone()).param("theme",input.theme.clone()).param("notifications",notifications).param("class_schedule",categories.class_schedule).param("announcements",categories.announcements).param("messages",categories.messages).param("audit",uuid::Uuid::new_v4().to_string());
+    let q=query(&format!("{} WITH DISTINCT u WHERE coalesce(u.school_preferences_version,0)=$version SET u.school_preferences_version=$version+1,u.school_locale=$locale,u.school_theme=$theme,u.school_notifications=$notifications,u.school_notify_class_schedule=$class_schedule,u.school_notify_announcements=$announcements,u.school_notify_messages=$messages CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:'preferences',tenant_id:coalesce(u.tenantId,'TENANT-001'),created_at:datetime()}}) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("version",i64::from(input.version)).param("locale",input.locale.clone()).param("theme",input.theme.clone()).param("notifications",notifications).param("class_schedule",categories.class_schedule).param("announcements",categories.announcements).param("messages",categories.messages).param("audit",uuid::Uuid::new_v4().to_string());
     let mut rows = graph.execute(q).await?;
     let saved = rows.next().await?.is_some();
     while rows.next().await?.is_some() {}
@@ -94,7 +94,7 @@ pub async fn rsvp(graph: &Graph, sub: &str, id: &str, input: &Rsvp) -> Result<bo
     let key: String = r.get("key")?;
     let owner: String = r.get("owner")?;
     // Recheck ownership and current enrollment within the write transaction.
-    let q=query(&format!("{} WITH DISTINCT u,s WHERE u.id=$owner AND s.studentId=$student {PARENT_SECTION} WITH DISTINCT u,s,sec MATCH(r:SchoolPublishedRecord {{key:$record,payload:$payload}})-[:FOR_SECTION]->(sec) MERGE(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) SET reply.response=$response,reply.updated_at=datetime() FOREACH(ignore IN CASE WHEN $approval THEN [1] ELSE [] END | SET reply.read_at=coalesce(reply.read_at,datetime())) CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:CASE WHEN $approval THEN 'announcement_response' ELSE 'rsvp' END,school_id:sec.school_id,tenant_id:sec.tenant_id,section_id:sec.section_id,created_at:datetime()}}) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("owner",owner).param("student",input.student_id.clone()).param("record",key).param("payload",raw).param("response",if input.response=="clear"{""}else{&input.response}).param("approval",input.approval()).param("audit",uuid::Uuid::new_v4().to_string());
+    let q=query(&format!("{} WITH DISTINCT u,s WHERE u.id=$owner AND s.studentId=$student {PARENT_SECTION} WITH DISTINCT u,s,sec MATCH(r:SchoolPublishedRecord {{key:$record,payload:$payload}})-[:FOR_SECTION]->(sec) MERGE(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) SET reply.record_key=r.key,reply.school_id=sec.school_id,reply.tenant_id=sec.tenant_id,reply.response=$response,reply.updated_at=datetime() FOREACH(ignore IN CASE WHEN $approval THEN [1] ELSE [] END | SET reply.read_at=coalesce(reply.read_at,datetime())) CREATE(:SchoolPortalAudit {{id:$audit,actor_id:u.id,kind:CASE WHEN $approval THEN 'announcement_response' ELSE 'rsvp' END,school_id:sec.school_id,tenant_id:sec.tenant_id,section_id:sec.section_id,created_at:datetime()}}) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("owner",owner).param("student",input.student_id.clone()).param("record",key).param("payload",raw).param("response",if input.response=="clear"{""}else{&input.response}).param("approval",input.approval()).param("audit",uuid::Uuid::new_v4().to_string());
     let mut rows = graph.execute(q).await?;
     let saved = rows.next().await?.is_some();
     while rows.next().await?.is_some() {}
@@ -110,7 +110,7 @@ pub async fn mark_read(graph: &Graph, sub: &str, id: &str) -> Result<bool, Error
     }
     // Not a personal notice: mark the class announcement read for each of this Parent's children
     // currently placed in a class that received it.
-    let q=query(&format!("{} WITH DISTINCT u,s {PARENT_SECTION} WITH DISTINCT u,s,sec MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) WHERE r.key=sec.section_id+'|announcement|'+$id MERGE(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) ON CREATE SET reply.response='' SET reply.read_at=coalesce(reply.read_at,datetime()) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("id",id);
+    let q=query(&format!("{} WITH DISTINCT u,s {PARENT_SECTION} WITH DISTINCT u,s,sec MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) WHERE r.key=sec.section_id+'|announcement|'+$id MERGE(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) ON CREATE SET reply.response='' SET reply.record_key=r.key,reply.school_id=sec.school_id,reply.tenant_id=sec.tenant_id,reply.read_at=coalesce(reply.read_at,datetime()) RETURN true AS saved",parent_write_prefix())).param("sub",sub).param("id",id);
     let mut rows = graph.execute(q).await?;
     let saved = rows.next().await?.is_some();
     while rows.next().await?.is_some() {}

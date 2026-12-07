@@ -86,7 +86,7 @@ pub async fn classroom(
             requests.push(json!({"id":r.get::<String>("id")?,"studentId":r.get::<String>("student")?,"studentName":r.get::<String>("name")?,"kind":r.get::<String>("kind")?,"date":r.get::<String>("date")?,"time":r.get::<String>("time").ok(),"reason":r.get::<String>("reason").ok().filter(|v|!v.is_empty()),"note":r.get::<String>("note")?,"status":r.get::<String>("status")?,"reviewNote":r.get::<String>("reviewNote").ok()}));
         }
     }
-    let rsvp_query=format!("{ENROLLED} MATCH(r:SchoolPublishedRecord {{kind:'event'}})-[:FOR_SECTION]->(sec) MATCH(u:User)-[:HAS_APPLICATION]->(:Lead)-[:HAS_STUDENT]->(s) MATCH(reply:SchoolRsvp) WHERE reply.key=u.id+'|'+s.studentId+'|'+r.key AND reply.response IN ['attending','declined'] RETURN r.payload AS event,s.studentId AS student,s.fullName AS name,sum(CASE WHEN reply.response='attending' THEN 1 ELSE 0 END) AS attending,sum(CASE WHEN reply.response='declined' THEN 1 ELSE 0 END) AS declined,max(reply.updated_at) AS updated ORDER BY updated DESC LIMIT 100");
+    let rsvp_query=format!("{ENROLLED} MATCH(r:SchoolPublishedRecord {{kind:'event'}})-[:FOR_SECTION]->(sec) MATCH(u:User)-[:HAS_APPLICATION]->(:Lead)-[:HAS_STUDENT]->(s) MATCH(reply:SchoolRsvp) WHERE reply.key=u.id+'|'+s.studentId+'|'+r.key AND coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id AND reply.response IN ['attending','declined'] RETURN r.payload AS event,s.studentId AS student,s.fullName AS name,sum(CASE WHEN reply.response='attending' THEN 1 ELSE 0 END) AS attending,sum(CASE WHEN reply.response='declined' THEN 1 ELSE 0 END) AS declined,max(reply.updated_at) AS updated ORDER BY updated DESC LIMIT 100");
     let mut replies = graph
         .execute(teacher_query(
             member,
@@ -104,7 +104,7 @@ pub async fn classroom(
     // Who approved or rejected is the homeroom's business, like Parent requests.
     let mut announcement_replies = vec![];
     if homeroom || management {
-        let reply_query=format!("{ENROLLED} MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) MATCH(u:User)-[:HAS_APPLICATION]->(:Lead)-[:HAS_STUDENT]->(s) MATCH(reply:SchoolRsvp) WHERE reply.key=u.id+'|'+s.studentId+'|'+r.key AND reply.response IN ['approved','rejected'] RETURN r.payload AS announcement,s.studentId AS student,s.fullName AS name,sum(CASE WHEN reply.response='approved' THEN 1 ELSE 0 END) AS approved,sum(CASE WHEN reply.response='rejected' THEN 1 ELSE 0 END) AS rejected,max(reply.updated_at) AS updated ORDER BY updated DESC LIMIT 200");
+        let reply_query=format!("{ENROLLED} MATCH(r:SchoolPublishedRecord {{kind:'announcement'}})-[:FOR_SECTION]->(sec) MATCH(u:User)-[:HAS_APPLICATION]->(:Lead)-[:HAS_STUDENT]->(s) MATCH(reply:SchoolRsvp) WHERE reply.key=u.id+'|'+s.studentId+'|'+r.key AND coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id AND reply.response IN ['approved','rejected'] RETURN r.payload AS announcement,s.studentId AS student,s.fullName AS name,sum(CASE WHEN reply.response='approved' THEN 1 ELSE 0 END) AS approved,sum(CASE WHEN reply.response='rejected' THEN 1 ELSE 0 END) AS rejected,max(reply.updated_at) AS updated ORDER BY updated DESC LIMIT 200");
         let mut rows = graph
             .execute(teacher_query(
                 member,
