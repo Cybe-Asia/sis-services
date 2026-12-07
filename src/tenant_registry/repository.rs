@@ -117,13 +117,15 @@ fn web_host_json(stored: &str) -> Option<Value> {
 /// Every web host pair of a serving tenant (`trial`, `active`): the list the web apps cache to route tenant hosts.
 pub async fn web_host_pairs(graph: &Graph) -> Result<Vec<Value>, Failure> {
     let q = query("MATCH (t:Tenant) WHERE t.status IN ['trial', 'active'] UNWIND coalesce(t.web_hosts, []) AS pair \
-        RETURN t.tenant_id AS tenant_id, pair ORDER BY tenant_id, pair");
+        RETURN t.tenant_id AS tenant_id, t.default_locale AS default_locale, pair ORDER BY tenant_id, pair");
     let mut rows = graph.execute(q).await.map_err(unavailable)?;
     let mut pairs = Vec::new();
     while let Some(row) = rows.next().await.map_err(unavailable)? {
         let tenant: String = row.get("tenant_id").map_err(unavailable)?;
         if let Some(mut pair) = web_host_json(&row.get::<String>("pair").map_err(unavailable)?) {
             pair["tenantId"] = json!(tenant);
+            // The Learning web picks the language of its static Student pages by host (null = its own default).
+            pair["defaultLocale"] = json!(row.get::<Option<String>>("default_locale").map_err(unavailable)?);
             pairs.push(pair);
         }
     }

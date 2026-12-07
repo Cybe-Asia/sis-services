@@ -418,7 +418,7 @@ async fn web_host_pairs_follow_the_hosts_and_only_serving_tenants_list_them() {
     assert_eq!(code(put(refused).await), (400, "INVALID_INPUT".into()));
     let Json(created) = put(body(json!(0), json!([parent, learning, spare]), Some(json!([pair])))).await.unwrap();
     assert_eq!(created["webHosts"], json!([pair]));
-    assert_eq!(listed().await, vec![json!({"tenantId": tenant, "parent": parent, "learning": learning})]);
+    assert_eq!(listed().await, vec![json!({"tenantId": tenant, "parent": parent, "learning": learning, "defaultLocale": null})]);
     // The read token alone does not list them to an unknown caller.
     assert_eq!(code(get_web_hosts(State(s.clone()), token(&"x".repeat(32))).await).0, 401);
 
@@ -430,7 +430,10 @@ async fn web_host_pairs_follow_the_hosts_and_only_serving_tenants_list_them() {
     assert!(listed().await.is_empty());
 
     // A suspended tenant's pairs leave the list and come back when it serves again.
-    let Json(back) = put(body(dropped["version"].clone(), json!([parent, learning]), Some(json!([pair])))).await.unwrap();
+    let mut english = body(dropped["version"].clone(), json!([parent, learning]), Some(json!([pair])));
+    english["defaultLocale"] = json!("en");
+    let Json(back) = put(english).await.unwrap();
+    assert_eq!(listed().await[0]["defaultLocale"], "en", "each pair carries its tenant's default language");
     let status = |to: &str| post_status(State(s.clone()), admin(), Path(tenant.clone()), Ok(Json(serde_json::from_value(json!({"status": to})).unwrap())));
     status("active").await.unwrap();
     assert_eq!(listed().await.len(), 1);

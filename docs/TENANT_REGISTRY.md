@@ -191,7 +191,7 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/internal/tenants/web-hosts`: every Parent/Learning pair of a serving tenant (`trial`,
   `active`), `{"pairs": [{"tenantId": "TENANT-002", "parent": "braemar-parent-staging.twsi.school",
-  "learning": "braemar-lms-staging.twsi.school"}]}`. The web apps cache the whole list for 60 s and route tenant hosts
+  "learning": "braemar-lms-staging.twsi.school", "defaultLocale": "en"}]}` (`defaultLocale` null when unset). The web apps cache the whole list for 60 s and route tenant hosts
   by it (ADR 0030 Decision 5), so an unknown host costs no lookup.
 
 Give exactly one of `host` or `staffEmailDomain` (`400 INVALID_INPUT` otherwise). `404 TENANT_NOT_FOUND` for an
