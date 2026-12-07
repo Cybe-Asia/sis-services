@@ -133,6 +133,30 @@ pub async fn web_host_pairs(graph: &Graph) -> Result<Vec<Value>, Failure> {
     Ok(pairs)
 }
 
+/// Students with an active enrolment in an active section, per registered school of the tenant and in total (a
+/// student counted once however many schools); `None` for an unknown tenant. Aggregates only, for the Console's
+/// subscription screen (ADR 0034 §2).
+pub async fn student_count(graph: &Graph, tenant: &str) -> Result<Option<(Vec<Value>, i64)>, Failure> {
+    let q = query(
+        "MATCH (t:Tenant {tenant_id:$tenant}) \
+         OPTIONAL MATCH (sc:School {tenant_id:$tenant})-[:BELONGS_TO_TENANT]->(t) \
+         OPTIONAL MATCH (s:Student)-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',tenant_id:$tenant,school_id:sc.school_id})-[:ENROLLED_IN]->(:Section {status:'active'}) \
+         WITH t, sc.school_id AS school, collect(DISTINCT s.studentId) AS ids \
+         WITH t, collect(CASE WHEN school IS NULL THEN null ELSE {school:school, n:size(ids)} END) AS schools, collect(ids) AS lists \
+         CALL { WITH lists UNWIND lists AS l UNWIND l AS id RETURN count(DISTINCT id) AS total } \
+         RETURN [r IN schools | r.school] AS school_ids, [r IN schools | r.n] AS counts, total",
+    )
+    .param("tenant", tenant);
+    let mut rows = graph.execute(q).await.map_err(unavailable)?;
+    let Some(row) = rows.next().await.map_err(unavailable)? else { return Ok(None) };
+    let ids: Vec<String> = row.get("school_ids").map_err(unavailable)?;
+    let counts: Vec<i64> = row.get("counts").map_err(unavailable)?;
+    let mut schools: Vec<Value> =
+        ids.into_iter().zip(counts).map(|(id, n)| json!({"schoolId": id, "students": n})).collect();
+    schools.sort_by(|a, b| a["schoolId"].as_str().cmp(&b["schoolId"].as_str()));
+    Ok(Some((schools, row.get("total").map_err(unavailable)?)))
+}
+
 async fn one(graph: &Graph, q: Query) -> Result<Option<Value>, Failure> {
     let mut rows = graph.execute(q).await.map_err(unavailable)?;
     match rows.next().await.map_err(unavailable)? {

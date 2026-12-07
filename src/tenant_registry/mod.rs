@@ -170,6 +170,14 @@ async fn put_onboarding(
     Ok(Json(json!({"replayed": replayed, "onboarding": record, "tenant": tenant})))
 }
 
+/// Active students of the tenant now, per school and in total (ADR 0034 B1); aggregates only, no personal data.
+async fn get_student_count(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
+    platform(&state.config, &h)?;
+    tenant_id(&tenant)?;
+    let (schools, total) = repository::student_count(&state.graph, &tenant).await?.ok_or_else(not_found)?;
+    Ok(Json(json!({"tenantId": tenant, "countedAt": chrono::Utc::now().to_rfc3339(), "total": total, "schools": schools})))
+}
+
 async fn get_onboarding(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
     platform(&state.config, &h)?;
     tenant_id(&tenant)?;
@@ -311,6 +319,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/platform/tenants", get(list_tenants))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))
+        .route("/api/v1/sis-service/platform/tenants/:tenant_id/student-count", get(get_student_count))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/schools/:school_id", put(put_school))
         .route("/api/v1/sis-service/platform/tenant-onboardings/:tenant_id", put(put_onboarding).get(get_onboarding))
         .route("/api/v1/sis-service/platform/tenant-onboardings/:tenant_id/owner", post(post_onboarding_owner))

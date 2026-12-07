@@ -147,6 +147,14 @@ what the read returned.
 `{"status": "active"}`. Allowed: trial→active, active→suspended, suspended→active, suspended→archived,
 trial→archived. Archived is final. The current status again is a no-op. Otherwise `409 ILLEGAL_TRANSITION`.
 
+### `GET /api/v1/sis-service/platform/tenants/{tenantId}/student-count`
+
+Platform token only (ADR 0034 B1, the Console's subscription screen). Students with an active `EnrolledStudent` of
+the tenant in an active `Section`, per registered school and in total (a student enrolled in two schools counts
+once in `total`), counted now: `{"tenantId", "countedAt": RFC 3339, "total": 2, "schools": [{"schoolId",
+"students"}]}`, schools by id, a school without students listed with 0. Aggregates only, no personal data.
+`404 TENANT_NOT_FOUND` for an unknown tenant.
+
 ### `PUT /api/v1/sis-service/platform/tenants/{tenantId}/schools/{schoolId}`
 
 Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "code": "SMPC", "gradeFrom": 7,
