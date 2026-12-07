@@ -2,7 +2,8 @@
 
 ADR 0029 Decision 2 (ticket T1): SIS owns the list of tenants (foundations) and the schools under them. The platform
 API changes it; every other service only reads it. Code: `src/tenant_registry/`, migrations
-`migrations/0010_tenant_registry.cypher`, `0011_tenant_brand_letterhead.cypher` and `0012_tenant_staff_email_domains.cypher`
+`migrations/0010_tenant_registry.cypher`, `0011_tenant_brand_letterhead.cypher`, `0012_tenant_staff_email_domains.cypher` and
+`0013_tenant_onboarding.cypher`
 (run at every start-up).
 
 ## Graph
@@ -151,6 +152,45 @@ Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "cod
 "gradeTo": 9}`. `code` is optional (upper-case, up to 16); grades are both present or both absent, 1–13, from ≤ to.
 `409`: `SCHOOL_ID_TAKEN` (the id belongs to another tenant), `DUPLICATE_SCHOOL` (two School nodes already share it),
 `TENANT_ARCHIVED`.
+
+### One-step onboarding (ADR 0033)
+
+The Platform Console's "New tenant" flow. Platform token only (the read token answers `401`).
+
+`PUT /api/v1/sis-service/platform/tenant-onboardings/{tenantId}` (`X-Platform-Actor` as on the tenant PUT):
+
+```json
+{
+  "tenant": { "expectedVersion": 0, "name": "…", "staffEmailDomains": ["contoh.sch.id"], "…": "the tenant PUT body" },
+  "schools": [{"schoolId": "SCH-CONTOH", "name": "SMA Contoh", "code": "SMAC", "gradeFrom": 10, "gradeTo": 12}],
+  "owner": {"email": "owner@contoh.sch.id", "displayName": "Nama Owner"},
+  "starterContent": "empty"
+}
+```
+
+- One transaction: the tenant (status `trial`), 1–10 schools (unique ids), `(:TenantOnboarding {tenant_id, request,
+  status:'registry_created', school_ids, owner_email, owner_display_name, starter_content, actor, created_at})` and
+  `TenantRegistryAudit {action:'tenant.onboarded', schools, owner_email, starter_content, actor}`. Any refusal rolls
+  all of it back (`HOST_TAKEN`, `STAFF_EMAIL_DOMAIN_TAKEN`, `SCHOOL_ID_TAKEN`, `TENANT_EXISTS`).
+- `tenant.expectedVersion` must be 0; the owner email must be on one of `tenant.staffEmailDomains`; `starterContent`
+  is `"empty"` (default) only. No password field exists.
+- Idempotent on the tenant id: the same body again (keys compared sorted, `owner` compared on its own) answers `200`
+  with `"replayed": true` and writes nothing; another `tenant`, `schools` or `starterContent` for the same id answers
+  `409 ONBOARDING_CONFLICT`. Until the Owner is recorded (below), a replay with another `owner` corrects it (Auth
+  refused the first email): `TenantRegistryAudit {action:'onboarding.owner_changed', before_owner_email,
+  after_owner_email, actor}`, nothing else changes. Once recorded, another `owner` is `409 ONBOARDING_CONFLICT`. A tenant created outside
+  onboarding (TENANT-001, TENANT-002) answers `409 TENANT_EXISTS`.
+- Answer: `{"replayed": bool, "onboarding": <record below>, "tenant": <tenant as in the read API>}`.
+
+`GET /api/v1/sis-service/platform/tenant-onboardings/{tenantId}`: `{tenantId, status, starterContent, schoolIds,
+actor, createdAt, owner: {email, displayName, staffMemberId, deliveryStatus, invitedAt}}`, or `404
+ONBOARDING_NOT_FOUND`.
+
+`POST /api/v1/sis-service/platform/tenant-onboardings/{tenantId}/owner` `{"staffMemberId": "staff_…",
+"deliveryStatus": "ready" | "link_requested" | "already_active" | "pending"}`: the Console reports the Owner Auth
+created (`PUT /api/v1/auth-service/internal/platform/tenants/{tenantId}/first-owner`). Sets `status:'owner_invited'`
+and audits `onboarding.owner_invited`. The same staff id again is a no-op; another one answers `409
+ONBOARDING_CONFLICT`. Answers the record.
 
 ## Tenant-side profile (the tenant's own Owner)
 
