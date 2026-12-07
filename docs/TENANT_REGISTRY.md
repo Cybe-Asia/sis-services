@@ -69,9 +69,10 @@ answers the tenant as read below.
 | `school_billing` | school invoices and school-fee billing (SPP) | payment-services `school-invoices`, `school-billing` routes |
 | `shop` | School Shop | shop-services |
 | `messaging` | homeroom messaging | messaging-services |
-| `learning` | DS LMS | not enforced yet (learning-api) |
-| `live_class` | live classes and webinars | not enforced yet (learning-api) |
-| `ai_assistant` | AI assistant | not enforced yet (ai-services) |
+| `learning` | DS LMS | learning-api (every `/api/v1/learning/*` route not listed below) |
+| `live_class` | live classes, their recordings and Student meeting notes | learning-api `/live/*`, `/notes/*` |
+| `ai_assistant` | AI assistant | ai-services; learning-api skips essay assist |
+| `student_check_in` | Student morning camera check-in (photo + attendance) | learning-api `/check-in`; the Student client skips `/check-in` after sign-in |
 
 - `[]` (or no list) means **every module**: TENANT-001 keeps everything. A non-empty list enables only the listed keys.
 - The platform PUT refuses an unknown key (`400 INVALID_INPUT`), so a typo can never switch every other module off.

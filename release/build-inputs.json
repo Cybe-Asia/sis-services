@@ -193,7 +193,7 @@
     "src/tenant_registry/database_tests.rs": "5a97ad570dd70b5289f865a3702d97fc4dc788621486f43000bbf9c650352e60",
     "src/tenant_registry/logo.rs": "3f3c99f0aa395e14977f93a2200a081f6133b3768e02e00341262ba914012c07",
     "src/tenant_registry/mod.rs": "62b6e0ccee2b10f07287d67d80cf31088bd0f606f210b73617d8da0a9fde192e",
-    "src/tenant_registry/model.rs": "2942ac37b68356ffb914fc1b53b691590f5054dd2a17df7cd4ce2ca6aca13038",
+    "src/tenant_registry/model.rs": "b1967a2227c137ba94a12e4f2f833fd21ae8675ef226b5a38bfeb1be0a357a8c",
     "src/tenant_registry/repository.rs": "2eee7397e1abd78686437706b77a7b5e145202bf0f1937555b3c03dab1b3aecb",
     "src/utils/jwt.rs": "dc06927ef716fa5b55eee353fbf309143a26c232501ae5fb0af7bed1c4f469a0",
     "src/utils/mod.rs": "63d7d1b476d50a5a95b26c61a69de6af35b3ef4adb3fee359ebf61d62afc3adc",

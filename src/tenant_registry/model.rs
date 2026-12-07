@@ -35,7 +35,16 @@ impl Status {
 
 /// Module keys a tenant's `entitlements` may name (ADR 0029 Decision 9, `docs/TENANT_REGISTRY.md`). An empty list means
 /// every module; a non-empty list enables only the listed ones, so an unknown key is refused rather than stored.
-pub const MODULES: [&str; 7] = ["admissions", "school_billing", "shop", "messaging", "learning", "live_class", "ai_assistant"];
+pub const MODULES: [&str; 8] = [
+    "admissions",
+    "school_billing",
+    "shop",
+    "messaging",
+    "learning",
+    "live_class",
+    "ai_assistant",
+    "student_check_in",
+];
 
 /// Tenant and school ids: upper-case letters, digits and hyphens, as `TENANT-001` and `SCH-IISS`.
 pub fn registry_id(value: &str) -> bool {
@@ -411,7 +420,7 @@ mod tests {
 
     #[test]
     fn tenant_input_refuses_bad_fields_and_normalises_hosts() {
-        let ok = tenant(json!({"expectedVersion":0,"name":" IIEC ","plan":"standard","entitlements":["learning","shop"],
+        let ok = tenant(json!({"expectedVersion":0,"name":" IIEC ","plan":"standard","entitlements":["learning","shop","student_check_in"],
             "brand":{"displayName":"International Islamic Education Council","logoUrl":"/brand/iiec-logo.png","primaryColor":"#0b6e4f"},
             "hosts":["Parent.twsi.school"],"staffEmailDomains":[" IIEC.school "]}))
         .unwrap();
