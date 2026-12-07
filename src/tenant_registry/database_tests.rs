@@ -379,6 +379,40 @@ async fn an_entitlements_change_is_audited_with_its_operator() {
         changes.push((row.get::<String>("b").unwrap(), row.get::<String>("f").unwrap()));
     }
     assert_eq!(changes, [("".to_string(), "en".to_string()), ("en".to_string(), "".to_string())]);
+
+    // Read-aloud voices: unset reads null (learning-api's own voices); a pick is stored, resolved to its ElevenLabs
+    // voice for learning-api's internal read and audited; absent keeps it; null clears it; an unlisted key is refused.
+    assert_eq!(cleared["readAloudVoices"], json!({"en": null, "id": null}));
+    assert_eq!(cleared["readAloudVoiceIds"], json!({"en": null, "id": null}));
+    let mut canadian = body(current(&cleared), json!([]));
+    canadian["readAloudVoices"] = json!({"en": "en-ca-victoria"});
+    let Json(picked) = put(Some("op@cybe.tech"), canadian).await.unwrap();
+    assert_eq!(picked["readAloudVoices"], json!({"en": "en-ca-victoria", "id": null}));
+    let Json(internal) = get_tenant(State(state(&g)), read(), Path(tenant.clone())).await.unwrap();
+    assert_eq!(internal["readAloudVoiceIds"], json!({"en": "emq3mMl0jOrvzLdzqQkH", "id": null}));
+    let Json(kept_voices) = put(None, body(current(&picked), json!([]))).await.unwrap();
+    assert_eq!(kept_voices["readAloudVoices"]["en"], "en-ca-victoria", "absent keeps the picks");
+    let mut wrong = body(current(&kept_voices), json!([]));
+    wrong["readAloudVoices"] = json!({"en": "id-aita"});
+    assert_eq!(put(None, wrong).await.unwrap_err().0.as_u16(), 400);
+    let mut no_voices = body(current(&kept_voices), json!([]));
+    no_voices["readAloudVoices"] = Value::Null;
+    let Json(no_voices) = put(Some("op@cybe.tech"), no_voices).await.unwrap();
+    assert_eq!(no_voices["readAloudVoices"], json!({"en": null, "id": null}), "null clears them");
+    let mut rows = g
+        .execute(
+            query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'read_aloud_voices.changed'}) \
+                RETURN a.before AS b, a.after AS f, a.actor AS who ORDER BY a.at")
+                .param("t", tenant.as_str()),
+        )
+        .await
+        .unwrap();
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        changes.push((row.get::<Vec<String>>("b").unwrap(), row.get::<Vec<String>>("f").unwrap(), row.get::<String>("who").unwrap()));
+    }
+    let (none, ca) = (vec![String::new(), String::new()], vec!["en-ca-victoria".to_string(), String::new()]);
+    assert_eq!(changes, [(none.clone(), ca.clone(), "op@cybe.tech".into()), (ca, none, "op@cybe.tech".into())]);
     g.run(
         query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d DETACH DELETE n")
             .param("t", tenant.as_str())

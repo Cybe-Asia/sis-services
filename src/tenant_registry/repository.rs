@@ -1,7 +1,7 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
 //! tenant (and its schools) run one at a time; tenant-id, host and staff email domain uniqueness are also graph
 //! constraints.
-use super::model::{Brand, ProfileInput, SchoolInput, StaffSignIn, Status, TenantInput};
+use super::model::{Brand, ProfileInput, ReadAloudVoices, SchoolInput, StaffSignIn, Status, TenantInput};
 use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use axum::http::StatusCode;
@@ -53,7 +53,8 @@ t.contact_phone AS contact_phone, t.contact_email AS contact_email, \
 coalesce(t.contact_address_lines, []) AS contact_address_lines, \
 t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa AS sign_in_google_mfa, \
 t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
-coalesce(t.web_hosts, []) AS web_hosts, t.default_locale AS default_locale, t.version AS version, hosts, domains, \
+coalesce(t.web_hosts, []) AS web_hosts, t.default_locale AS default_locale, \
+t.read_aloud_voice_en AS read_aloud_voice_en, t.read_aloud_voice_id AS read_aloud_voice_id, t.version AS version, hosts, domains, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
@@ -75,6 +76,10 @@ fn view(row: &Row) -> Result<Value, Failure> {
     let schools: Vec<SchoolRow> = row.get("schools").map_err(unavailable)?;
     let tenant: String = row.get("tenant_id").map_err(unavailable)?;
     let sign_in = staff_sign_in(row, &tenant)?;
+    let (voices, voice_ids) = super::read_aloud_voices::view(
+        text("read_aloud_voice_en")?.as_deref(),
+        text("read_aloud_voice_id")?.as_deref(),
+    );
     Ok(json!({
         "tenantId": tenant,
         "name": text("name")?,
@@ -100,6 +105,8 @@ fn view(row: &Row) -> Result<Value, Failure> {
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
         "staffSignIn": sign_in,
         "defaultLocale": text("default_locale")?,
+        "readAloudVoices": voices,
+        "readAloudVoiceIds": voice_ids,
         "webHosts": row.get::<Vec<String>>("web_hosts").map_err(unavailable)?.iter().filter_map(|p| web_host_json(p)).collect::<Vec<_>>(),
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
@@ -317,6 +324,9 @@ pub(super) async fn write_tenant(tx: &mut Txn, tenant: &str, input: &TenantInput
     if let Some(locale) = &input.default_locale {
         save_default_locale(tx, &tenant, locale.as_deref(), actor.as_deref()).await?;
     }
+    if let Some(voices) = &input.read_aloud_voices {
+        save_read_aloud_voices(tx, &tenant, voices.as_ref(), actor.as_deref().unwrap_or("platform-token")).await?;
+    }
     if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
         return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
     }
@@ -379,6 +389,22 @@ async fn save_default_locale(tx: &mut Txn, tenant: &str, locale: Option<&str>, a
         .param("tenant", tenant)
         .param("locale", locale.map(str::to_owned))
         .param("actor", actor.unwrap_or("platform-token"));
+    tx.run(q).await.map_err(unavailable)
+}
+
+/// Replaces (or with `None` clears) the read-aloud voice picks; a change is audited with its before and after keys.
+async fn save_read_aloud_voices(tx: &mut Txn, tenant: &str, voices: Option<&ReadAloudVoices>, actor: &str) -> Result<(), Failure> {
+    let pick = |f: fn(&ReadAloudVoices) -> &Option<String>| voices.and_then(|v| f(v).clone());
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
+        WITH t, [coalesce(t.read_aloud_voice_en, ''), coalesce(t.read_aloud_voice_id, '')] AS before \
+        SET t.read_aloud_voice_en=$en, t.read_aloud_voice_id=$id \
+        WITH before, [coalesce($en, ''), coalesce($id, '')] AS after WHERE before <> after \
+        CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'read_aloud_voices.changed', \
+          before:before, after:after, actor:$actor, at:datetime()})")
+        .param("tenant", tenant)
+        .param("en", pick(|v| &v.en))
+        .param("id", pick(|v| &v.id))
+        .param("actor", actor);
     tx.run(q).await.map_err(unavailable)
 }
 
@@ -517,7 +543,11 @@ pub async fn save_profile(graph: &Graph, actor: &AdminActor, tenant: &str, input
                 .param("tenant", tenant.as_str())
                 .param("name", input.name.clone())
                 .param("actor", actor.staff.as_str());
-            tx.run(q).await.map_err(unavailable)
+            tx.run(q).await.map_err(unavailable)?;
+            if let Some(voices) = &input.read_aloud_voices {
+                save_read_aloud_voices(tx, &tenant, voices.as_ref(), &actor.staff).await?;
+            }
+            Ok(())
         })
     })
     .await

@@ -175,6 +175,27 @@ pub struct TenantInput {
     /// `null` clears it, so each app falls back to its own default (IIEC today).
     #[serde(default, deserialize_with = "present")]
     pub default_locale: Option<Option<String>>,
+    /// The read-aloud voice per language (`read_aloud_voices` keys). Absent keeps the stored picks; `null` or an
+    /// object replaces both (a language left out or null = learning-api's own voice).
+    #[serde(default, deserialize_with = "present")]
+    pub read_aloud_voices: Option<Option<ReadAloudVoices>>,
+}
+
+/// `readAloudVoices`: a key of `read_aloud_voices::VOICES` per language, or null for the platform voice.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadAloudVoices {
+    pub en: Option<String>,
+    pub id: Option<String>,
+}
+
+impl ReadAloudVoices {
+    /// `null` means no picks; every pick must be a listed voice of its own language.
+    fn validated(voices: Option<ReadAloudVoices>) -> Option<ReadAloudVoices> {
+        let voices = voices.unwrap_or_default();
+        let ok = |key: &Option<String>, locale| key.as_deref().is_none_or(|k| super::read_aloud_voices::find(k, locale).is_some());
+        (ok(&voices.en, "en") && ok(&voices.id, "id")).then_some(voices)
+    }
 }
 
 pub const LOCALES: [&str; 2] = ["en", "id"];
@@ -294,6 +315,10 @@ impl TenantInput {
                 Some(Some(l)) => Some(Some(LOCALES.contains(&l.as_str()).then_some(l)?)),
                 other => other,
             },
+            read_aloud_voices: match self.read_aloud_voices {
+                Some(voices) => Some(Some(ReadAloudVoices::validated(voices)?)),
+                None => None,
+            },
             hosts,
         })
     }
@@ -349,12 +374,23 @@ pub struct ProfileInput {
     pub name: String,
     #[serde(default)]
     pub brand: Brand,
+    /// The read-aloud voices, as on the platform API: the school picks how its lessons sound.
+    #[serde(default, deserialize_with = "present")]
+    pub read_aloud_voices: Option<Option<ReadAloudVoices>>,
 }
 
 impl ProfileInput {
     pub fn validated(self) -> Option<ProfileInput> {
         (self.expected_version > 0).then_some(())?;
-        Some(ProfileInput { expected_version: self.expected_version, name: text(&self.name, 200)?, brand: self.brand.validated()? })
+        Some(ProfileInput {
+            expected_version: self.expected_version,
+            name: text(&self.name, 200)?,
+            brand: self.brand.validated()?,
+            read_aloud_voices: match self.read_aloud_voices {
+                Some(voices) => Some(Some(ReadAloudVoices::validated(voices)?)),
+                None => None,
+            },
+        })
     }
 }
 
@@ -543,6 +579,44 @@ mod tests {
         for bad in [json!("EN"), json!("fr"), json!(""), json!("en-CA"), json!(1)] {
             assert!(base(json!({"defaultLocale":bad.clone()})).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn read_aloud_voices_are_listed_keys_of_their_language_null_clears_and_absent_keeps() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            tenant(v)
+        };
+        let picks = |en: Option<&str>, id: Option<&str>| Some(Some(ReadAloudVoices { en: en.map(Into::into), id: id.map(Into::into) }));
+        assert_eq!(base(json!({})).unwrap().read_aloud_voices, None, "absent keeps the stored picks");
+        assert_eq!(base(json!({"readAloudVoices":null})).unwrap().read_aloud_voices, picks(None, None), "null clears both");
+        assert_eq!(
+            base(json!({"readAloudVoices":{"en":"en-ca-victoria"}})).unwrap().read_aloud_voices,
+            picks(Some("en-ca-victoria"), None),
+            "a language left out is the platform voice"
+        );
+        assert_eq!(
+            base(json!({"readAloudVoices":{"en":null,"id":"id-honeypie"}})).unwrap().read_aloud_voices,
+            picks(None, Some("id-honeypie"))
+        );
+        for bad in [
+            json!({"en":"id-aita"}),
+            json!({"id":"en-ca-victoria"}),
+            json!({"en":"en-ca-unknown"}),
+            json!({"fr":"en-ca-victoria"}),
+            json!({"en":"emq3mMl0jOrvzLdzqQkH"}),
+            json!("en-ca-victoria"),
+        ] {
+            assert!(base(json!({"readAloudVoices":bad.clone()})).is_none(), "{bad}");
+        }
+        let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
+        assert_eq!(
+            profile(json!({"expectedVersion":3,"name":"X","readAloudVoices":{"en":"en-gb-shelley"}})).unwrap().read_aloud_voices,
+            picks(Some("en-gb-shelley"), None),
+            "the Owner picks the voices too"
+        );
+        assert!(profile(json!({"expectedVersion":3,"name":"X","readAloudVoices":{"en":"nope"}})).is_none());
     }
 
     #[test]

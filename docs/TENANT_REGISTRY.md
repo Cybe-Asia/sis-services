@@ -122,7 +122,8 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
   "staffSignIn": {"methods": ["password"],    // optional (ADR 0031); non-empty subset of "google", "password"
                   "googleSatisfiesMfa": false,// true only once the tenant's Workspace enforces 2-step verification
                   "mfaGraceUntil": null},     // optional ISO date; only relaxes MFA enrolment after a Google sign-in
-  "defaultLocale": "en"                       // optional: "en" or "id"; null clears it, absent keeps it
+  "defaultLocale": "en",                      // optional: "en" or "id"; null clears it, absent keeps it
+  "readAloudVoices": {"en": "en-ca-victoria", "id": null} // optional: read-aloud voice keys; null clears, absent keeps
 }
 ```
 
@@ -136,6 +137,17 @@ choice; the user's own choice always wins. Unset (`null`, as for `TENANT-001`) k
 Indonesian for Admin and Parent, English for Student and Teacher. A change writes a `TenantRegistryAudit`
 `default_locale.changed` entry (`before_locale`, `after_locale`, `""` = unset) with the `X-Platform-Actor`. Platform-only:
 the Owner profile PUT refuses it.
+
+`readAloudVoices` picks the voice that reads lessons aloud to Students (learning-api read-aloud), per language, from
+the list at `GET /api/v1/sis-service/read-aloud-voices` (no credential; static: `{"voices": [{"key", "locale",
+"accent", "label", "previewUrl"}]}`, Canadian, American, British and Australian English, two Indonesian; the list
+lives in `src/tenant_registry/read_aloud_voices.rs`). A key must be listed for its own language. Absent keeps the stored
+picks; an object replaces both languages (one left out = null); `null` clears both. A language without a pick uses
+learning-api's own voice (`LEARNING_ELEVENLABS_VOICE_ID`, `_VOICE_ID_EN`), so `TENANT-001` stores nothing. Reads
+return `readAloudVoices` (keys) and `readAloudVoiceIds` (the ElevenLabs voice ids learning-api speaks with; a key no
+longer listed reads as null in both). A change writes `TenantRegistryAudit` `read_aloud_voices.changed` with `before`
+and `after` (`[en, id]`, `""` = none) and the actor (`X-Platform-Actor`, or the Owner's staff id). The tenant's Owner
+may change it too, through the profile PUT below.
 
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
 tenant serves), `STAFF_EMAIL_DOMAIN_TAKEN` (with the `staffEmailDomain` another tenant owns), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts and staff email
@@ -209,8 +221,8 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 0029). School-scoped Owners, other staff and other tenants get `404 TENANT_NOT_FOUND`, the same answer as an unknown id.
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
-- `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…}}`
-  (brand as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn` and `defaultLocale` are platform-only
+- `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…},
+  "readAloudVoices": {…}}` (brand and the optional `readAloudVoices` as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn` and `defaultLocale` are platform-only
   (they decide who can sign in, and how): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
@@ -255,6 +267,7 @@ unknown id, host or domain; the caller refuses the request. `200`:
             "contact": {"phone": null, "email": null, "addressLines": []}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"],
   "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "defaultLocale": null,
+  "readAloudVoices": {"en": null, "id": null}, "readAloudVoiceIds": {"en": null, "id": null},
   "webHosts": [{"parent": "parent-staging.twsi.school", "learning": "lms-staging.twsi.school"}], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
                "gradeFrom": 10, "gradeTo": 12, "status": "active"}]

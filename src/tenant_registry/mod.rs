@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 pub mod logo;
 pub mod model;
 pub mod onboarding;
+pub mod read_aloud_voices;
 pub mod repository;
 
 use model::{registry_id, ProfileInput, SchoolInput, StatusInput, TenantInput};
@@ -310,12 +311,18 @@ async fn get_logo(State(state): State<AppState>, Path((tenant, file)): Path<(Str
         .into_response())
 }
 
+/// The read-aloud voices a school may pick (static and public, like the logos: no tenant data).
+async fn get_read_aloud_voices() -> Json<Value> {
+    Json(read_aloud_voices::catalogue())
+}
+
 pub fn router() -> Router<AppState> {
     let logos = Router::new()
         .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile/logo", post(upload_logo))
         .layer(axum::extract::DefaultBodyLimit::max(logo::UPLOAD_MAX_BYTES));
     Router::new()
         .route("/api/v1/sis-service/tenant-logos/:tenant_id/:file", get(get_logo))
+        .route("/api/v1/sis-service/read-aloud-voices", get(get_read_aloud_voices))
         .route("/api/v1/sis-service/platform/tenants", get(list_tenants))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id", put(put_tenant))
         .route("/api/v1/sis-service/platform/tenants/:tenant_id/status", post(post_status))

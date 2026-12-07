@@ -151,6 +151,7 @@ async fn checks(g: &Graph, t: &Two) {
         name: "Yayasan B Baru".into(),
         brand: serde_json::from_value(serde_json::json!({"shortName":"YB","letterhead":{"lines":["YAYASAN B"]},"emailColour":"#0a0b0c"}))
             .unwrap(),
+        read_aloud_voices: None,
     };
     assert!(registry::owner_profile(g, &legacy, &t.tenant_b).await.unwrap().is_none());
     assert!(registry::owner_profile(g, &admin_b, &t.tenant_b).await.unwrap().is_none(), "school-scoped staff");
