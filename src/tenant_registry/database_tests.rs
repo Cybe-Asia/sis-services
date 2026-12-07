@@ -624,3 +624,55 @@ async fn onboarding_is_one_retry_safe_write_and_the_new_tenant_sees_nothing_of_t
     assert!(profile(&iiec_owner, &tenant).await.is_none(), "an IIEC Owner never reads the new tenant");
     assert!(profile(&iiec_owner, "TENANT-001").await.is_some(), "positive control");
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn student_count_counts_active_enrolments_of_the_tenant_only() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or("parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", password).await.unwrap();
+    let s = state(&g);
+    let k = uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase();
+    let (a, b) = (format!("TENANT-CA{k}"), format!("TENANT-CB{k}"));
+    // Tenant A: schools A1, A2. s1 in A1; s2 in A1 and A2 (counted once in the total); s3 left (inactive
+    // enrolment); s4 in a closed section. Tenant B: s5. A school of tenant A with nobody still lists 0.
+    g.run(
+        query(
+            "CREATE (ta:Tenant {tenant_id:$a,status:'active'}), (tb:Tenant {tenant_id:$b,status:'active'}) \
+             CREATE (a1:School {school_id:$a+'-1',tenant_id:$a})-[:BELONGS_TO_TENANT]->(ta) \
+             CREATE (a2:School {school_id:$a+'-2',tenant_id:$a})-[:BELONGS_TO_TENANT]->(ta) \
+             CREATE (:School {school_id:$a+'-3',tenant_id:$a})-[:BELONGS_TO_TENANT]->(ta) \
+             CREATE (b1:School {school_id:$b+'-1',tenant_id:$b})-[:BELONGS_TO_TENANT]->(tb) \
+             CREATE (open1:Section {status:'active',k:$a}), (open2:Section {status:'active',k:$a}), \
+                    (closed:Section {status:'archived',k:$a}), (openb:Section {status:'active',k:$a}) \
+             WITH * UNWIND [['s1',$a,$a+'-1','active',open1], ['s2',$a,$a+'-1','active',open1], ['s2',$a,$a+'-2','active',open2], \
+                            ['s3',$a,$a+'-1','withdrawn',open1], ['s4',$a,$a+'-1','active',closed], ['s5',$b,$b+'-1','active',openb]] AS e \
+             MERGE (st:Student {studentId:$a+e[0]}) SET st.k=$a \
+             CREATE (st)-[:ENROLLED_AS]->(en:EnrolledStudent {student_id:$a+e[0]+e[2],status:e[3],tenant_id:e[1],school_id:e[2],k:$a}) \
+             WITH en, e[4] AS sec CREATE (en)-[:ENROLLED_IN]->(sec)",
+        )
+        .param("a", a.as_str())
+        .param("b", b.as_str()),
+    )
+    .await
+    .unwrap();
+    let count = |t: &str| get_student_count(State(s.clone()), admin(), Path(t.to_owned()));
+    let Json(body) = count(&a).await.unwrap();
+    assert_eq!(body["total"], 2);
+    assert_eq!(
+        body["schools"],
+        json!([{"schoolId": format!("{a}-1"), "students": 2}, {"schoolId": format!("{a}-2"), "students": 1},
+               {"schoolId": format!("{a}-3"), "students": 0}])
+    );
+    assert_eq!(count(&b).await.unwrap().0["total"], 1, "tenant B sees only its own student");
+    assert_eq!(code(count(&format!("TENANT-CX{k}")).await), (404, "TENANT_NOT_FOUND".into()));
+    let read_only = get_student_count(State(s.clone()), read(), Path(a.clone())).await;
+    assert_eq!(read_only.unwrap_err().0.as_u16(), 401, "the read token is not a platform credential");
+    g.run(
+        query("MATCH (n) WHERE n.k=$a OR n.tenant_id IN [$a,$b] DETACH DELETE n")
+            .param("a", a.as_str())
+            .param("b", b.as_str()),
+    )
+    .await
+    .unwrap();
+}
