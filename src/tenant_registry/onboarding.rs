@@ -36,6 +36,8 @@ pub struct NewSchool {
     pub grade_from: Option<i64>,
     #[serde(default)]
     pub grade_to: Option<i64>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,7 +71,7 @@ impl OnboardingInput {
             .schools
             .into_iter()
             .map(|s| {
-                let input = SchoolInput { name: s.name, code: s.code, grade_from: s.grade_from, grade_to: s.grade_to };
+                let input = SchoolInput { name: s.name, code: s.code, grade_from: s.grade_from, grade_to: s.grade_to, time_zone: s.time_zone };
                 Some((s.school_id, input.validated()?))
             })
             .collect::<Option<Vec<_>>>()?;

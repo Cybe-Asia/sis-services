@@ -19,6 +19,7 @@ pub mod logo;
 pub mod model;
 pub mod onboarding;
 pub mod read_aloud_voices;
+pub mod region;
 pub mod repository;
 
 use model::{registry_id, ProfileInput, SchoolInput, StatusInput, TenantInput};

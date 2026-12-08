@@ -75,6 +75,7 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(iiec["version"], 3, "0010 registers it, 0011 fills the letterhead fields, 0012 the staff domain");
     assert_eq!(iiec["staffEmailDomains"], json!(["iiec.school"]));
     assert_eq!(iiec["defaultLocale"], Value::Null, "IIEC keeps each web app's own default language");
+    assert_eq!(iiec["studentGuide"], Value::Null, "IIEC keeps the web's built-in guide (Nadia)");
     assert_eq!(
         iiec["staffSignIn"],
         json!({"methods":["google"],"googleSatisfiesMfa":true,"mfaGraceUntil":null}),
@@ -89,10 +90,18 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(
         iiec["schools"],
         json!([
-            {"schoolId":"SCH-IIHS","name":"International Islamic High School","code":"IIHS","gradeFrom":10,"gradeTo":12,"status":"active"},
-            {"schoolId":"SCH-IISS","name":"International Islamic Secondary School","code":"IISS","gradeFrom":7,"gradeTo":9,"status":"active"}
+            {"schoolId":"SCH-IIHS","name":"International Islamic High School","code":"IIHS","gradeFrom":10,"gradeTo":12,"status":"active",
+             "timeZone":"Asia/Jakarta","ownTimeZone":null},
+            {"schoolId":"SCH-IISS","name":"International Islamic Secondary School","code":"IISS","gradeFrom":7,"gradeTo":9,"status":"active",
+             "timeZone":"Asia/Jakarta","ownTimeZone":null}
         ])
     );
+    assert_eq!(
+        iiec["region"],
+        json!({"key":null,"timeZone":"Asia/Jakarta","currency":"IDR","country":"ID"}),
+        "IIEC has no stored region and reads as Indonesia, exactly as before"
+    );
+    assert_eq!(iiec["legalLinks"], Value::Null, "IIEC keeps the product's legal wording");
     let find = |host: Option<&str>, domain: Option<&str>| {
         let q = Lookup { host: host.map(str::to_owned), staff_email_domain: domain.map(str::to_owned) };
         get_by_lookup(State(s.clone()), read(), Ok(Query(q)))
@@ -209,7 +218,8 @@ async fn registry_migration_is_idempotent_and_the_platform_api_guards_its_writes
     assert_eq!(first["nextCursor"], "TENANT-001");
     let Json(second) = list(admin(), Some(1), Some("TENANT-001")).await.unwrap();
     assert_eq!(second["items"][0]["tenantId"], "TENANT-002");
-    assert_eq!(second["items"][0]["schools"], json!([{"schoolId":"SCH-CONTOH","name":"SMP Contoh Satu","code":"SMPC","gradeFrom":7,"gradeTo":9,"status":"active"}]));
+    assert_eq!(second["items"][0]["schools"], json!([{"schoolId":"SCH-CONTOH","name":"SMP Contoh Satu","code":"SMPC","gradeFrom":7,"gradeTo":9,"status":"active",
+        "timeZone":"Asia/Jakarta","ownTimeZone":null}]));
     assert_eq!(second["nextCursor"], Value::Null);
     let Json(all) = list(admin(), None, None).await.unwrap();
     assert_eq!(all["items"].as_array().unwrap().len(), 2);
@@ -413,6 +423,54 @@ async fn an_entitlements_change_is_audited_with_its_operator() {
     }
     let (none, ca) = (vec![String::new(), String::new()], vec!["en-ca-victoria".to_string(), String::new()]);
     assert_eq!(changes, [(none.clone(), ca.clone(), "op@cybe.tech".into()), (ca, none, "op@cybe.tech".into())]);
+    // Student sign-in guide: stored, kept when absent, cleared by null.
+    assert_eq!(cleared["studentGuide"], Value::Null);
+    let guide = json!({"url": "https://cdn.example.id/guide.png", "alt": "Max, the school guide"});
+    let mut with_guide = body(current(&no_voices), json!([]));
+    with_guide["studentGuide"] = guide.clone();
+    let Json(guided) = put(None, with_guide).await.unwrap();
+    assert_eq!(guided["studentGuide"], guide);
+    let Json(kept_guide) = put(None, body(current(&guided), json!([]))).await.unwrap();
+    assert_eq!(kept_guide["studentGuide"], guide, "absent keeps the guide");
+    let mut no_guide = body(current(&kept_guide), json!([]));
+    no_guide["studentGuide"] = Value::Null;
+    let Json(no_guide) = put(None, no_guide).await.unwrap();
+    assert_eq!(no_guide["studentGuide"], Value::Null, "null clears it");
+
+    // Region: stored, kept when absent, cleared to Indonesia by null; a school's own zone wins over the tenant's.
+    let mut ontario = body(current(&no_guide), json!([]));
+    ontario["region"] = json!("CA-ON");
+    let Json(ontario) = put(Some("op@cybe.tech"), ontario).await.unwrap();
+    assert_eq!(ontario["region"], json!({"key":"CA-ON","timeZone":"America/Toronto","currency":"CAD","country":"CA"}));
+    let Json(kept_region) = put(None, body(current(&ontario), json!([]))).await.unwrap();
+    assert_eq!(kept_region["region"]["key"], "CA-ON", "absent keeps the region");
+    let school = |id: &str, v: Value| {
+        put_school(State(s.clone()), admin(), Path((tenant.clone(), id.into())), Ok(Json(serde_json::from_value(v).unwrap())))
+    };
+    let Json(zoned) = school(&format!("SCH-E{k}"), json!({"name":"Toronto campus"})).await.unwrap();
+    assert_eq!(zoned["schools"][0]["timeZone"], "America/Toronto", "a school follows its tenant's zone");
+    let Json(zoned) = school(&format!("SCH-E{k}"), json!({"name":"Jakarta campus","timeZone":"Asia/Jakarta"})).await.unwrap();
+    assert_eq!((zoned["schools"][0]["timeZone"].as_str(), zoned["schools"][0]["ownTimeZone"].as_str()), (Some("Asia/Jakarta"), Some("Asia/Jakarta")));
+    let mut no_region = body(current(&zoned), json!([]));
+    no_region["region"] = Value::Null;
+    let Json(no_region) = put(None, no_region).await.unwrap();
+    assert_eq!(no_region["region"], json!({"key":null,"timeZone":"Asia/Jakarta","currency":"IDR","country":"ID"}));
+    let mut rows = g
+        .execute(query("MATCH (a:TenantRegistryAudit {tenant_id:$t, action:'region.changed'}) RETURN count(a) AS n").param("t", tenant.as_str()))
+        .await
+        .unwrap();
+    assert_eq!(rows.next().await.unwrap().unwrap().get::<i64>("n").unwrap(), 2, "set and clear are audited; keeping it is not");
+
+    // Legal links: stored, kept when absent, cleared by null.
+    let mut with_links = body(current(&no_region), json!([]));
+    with_links["legalLinks"] = json!({"termsUrl": "https://braemar.example/terms"});
+    let Json(linked) = put(None, with_links).await.unwrap();
+    assert_eq!(linked["legalLinks"], json!({"termsUrl": "https://braemar.example/terms", "privacyUrl": null}));
+    let Json(kept_links) = put(None, body(current(&linked), json!([]))).await.unwrap();
+    assert_eq!(kept_links["legalLinks"]["termsUrl"], "https://braemar.example/terms", "absent keeps them");
+    let mut no_links = body(current(&kept_links), json!([]));
+    no_links["legalLinks"] = Value::Null;
+    assert_eq!(put(None, no_links).await.unwrap().0["legalLinks"], Value::Null, "null clears them");
     g.run(
         query("MATCH (n) WHERE n.tenant_id = $t OR n.domain = $d DETACH DELETE n")
             .param("t", tenant.as_str())

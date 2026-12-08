@@ -184,6 +184,38 @@ pub struct TenantInput {
     /// TENANT-001 keeps the product look its apps have today.
     #[serde(default)]
     pub apply_brand_to_apps: Option<bool>,
+    /// The guide character on the Student sign-in page. Absent keeps the stored one; `null` clears it, so the web
+    /// shows the product's neutral guide (IIEC keeps its built-in Nadia either way).
+    #[serde(default, deserialize_with = "present")]
+    pub student_guide: Option<Option<StudentGuide>>,
+    /// The tenant's region key (`region::REGIONS`): time zone, currency, country. Absent keeps it; `null` clears it
+    /// back to Indonesia.
+    #[serde(default, deserialize_with = "present")]
+    pub region: Option<Option<String>>,
+    /// The tenant's own Terms of Service and privacy notice for Parent sign-in. Absent keeps them; `null` clears
+    /// them (the product's own wording again). Outside `brand`, so an Owner's profile save cannot clear them.
+    #[serde(default, deserialize_with = "present")]
+    pub legal_links: Option<Option<LegalLinks>>,
+}
+
+/// Two https addresses; either may be left out.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegalLinks {
+    #[serde(default)]
+    pub terms_url: Option<String>,
+    #[serde(default)]
+    pub privacy_url: Option<String>,
+}
+
+impl LegalLinks {
+    fn validated(self) -> Option<LegalLinks> {
+        let https = |v: Option<String>| match v.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty()) {
+            Some(u) => (u.len() <= 2048 && u.starts_with("https://") && logo(&u)).then_some(Some(u)),
+            None => Some(None),
+        };
+        Some(LegalLinks { terms_url: https(self.terms_url)?, privacy_url: https(self.privacy_url)? })
+    }
 }
 
 /// `readAloudVoices`: a key of `read_aloud_voices::VOICES` per language, or null for the platform voice.
@@ -200,6 +232,22 @@ impl ReadAloudVoices {
         let voices = voices.unwrap_or_default();
         let ok = |key: &Option<String>, locale| key.as_deref().is_none_or(|k| super::read_aloud_voices::find(k, locale).is_some());
         (ok(&voices.en, "en") && ok(&voices.id, "id")).then_some(voices)
+    }
+}
+
+/// A picture (same-origin path or https URL, as a logo) and its alt text.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StudentGuide {
+    pub url: String,
+    pub alt: String,
+}
+
+impl StudentGuide {
+    fn validated(self) -> Option<StudentGuide> {
+        let url = self.url.trim().to_owned();
+        logo(&url).then_some(())?;
+        Some(StudentGuide { url, alt: text(&self.alt, 200)? })
     }
 }
 
@@ -325,6 +373,18 @@ impl TenantInput {
                 Some(voices) => Some(Some(ReadAloudVoices::validated(voices)?)),
                 None => None,
             },
+            student_guide: match self.student_guide {
+                Some(Some(guide)) => Some(Some(guide.validated()?)),
+                other => other,
+            },
+            region: match self.region {
+                Some(Some(r)) => Some(Some(super::region::find(&r)?.key.to_owned())),
+                other => other,
+            },
+            legal_links: match self.legal_links {
+                Some(Some(links)) => Some(Some(links.validated()?)),
+                other => other,
+            },
             hosts,
         })
     }
@@ -417,6 +477,9 @@ pub struct SchoolInput {
     pub grade_from: Option<i64>,
     #[serde(default)]
     pub grade_to: Option<i64>,
+    /// The school's own IANA zone when it differs from its tenant's region; left out = the tenant's zone.
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 impl SchoolInput {
@@ -431,7 +494,8 @@ impl SchoolInput {
             (Some(from), Some(to)) => (1..=13).contains(&from) && (1..=13).contains(&to) && from <= to,
             _ => false,
         };
-        (code_ok && grades_ok).then_some(SchoolInput { name, ..self })
+        let zone_ok = self.time_zone.as_deref().is_none_or(super::region::time_zone_ok);
+        (code_ok && grades_ok && zone_ok).then_some(SchoolInput { name, ..self })
     }
 }
 
@@ -588,6 +652,47 @@ mod tests {
     }
 
     #[test]
+    fn region_is_a_listed_key_null_clears_and_absent_keeps() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            tenant(v)
+        };
+        assert_eq!(base(json!({})).unwrap().region, None, "absent keeps the stored region");
+        assert_eq!(base(json!({"region":null})).unwrap().region, Some(None), "null clears it to Indonesia");
+        assert_eq!(base(json!({"region":"CA-ON"})).unwrap().region, Some(Some("CA-ON".into())));
+        for bad in [json!("ca-on"), json!("America/Toronto"), json!(""), json!(1)] {
+            assert!(base(json!({"region":bad.clone()})).is_none(), "{bad}");
+        }
+        let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
+        assert!(profile(json!({"expectedVersion":3,"name":"X","region":"CA-ON"})).is_none(), "platform-only");
+    }
+
+    #[test]
+    fn legal_links_are_https_null_clears_and_absent_keeps() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            tenant(v)
+        };
+        assert_eq!(base(json!({})).unwrap().legal_links, None);
+        assert_eq!(base(json!({"legalLinks":null})).unwrap().legal_links, Some(None));
+        let ok = base(json!({"legalLinks":{"termsUrl":" https://braemar.example/terms ","privacyUrl":""}})).unwrap();
+        assert_eq!(
+            ok.legal_links,
+            Some(Some(LegalLinks { terms_url: Some("https://braemar.example/terms".into()), privacy_url: None }))
+        );
+        for bad in [
+            json!({"termsUrl":"http://braemar.example/terms"}),
+            json!({"termsUrl":"/terms"}),
+            json!({"privacyUrl":"javascript:alert(1)"}),
+            json!({"termsUrl":"https://braemar.example/t","other":1}),
+        ] {
+            assert!(base(json!({"legalLinks":bad.clone()})).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn read_aloud_voices_are_listed_keys_of_their_language_null_clears_and_absent_keeps() {
         let base = |extra: serde_json::Value| {
             let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
@@ -626,6 +731,34 @@ mod tests {
     }
 
     #[test]
+    fn student_guide_is_a_logo_like_url_with_alt_text_null_clears_and_absent_keeps() {
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"expectedVersion":0,"name":"X","staffEmailDomains":["x.example.id"]});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            tenant(v)
+        };
+        assert_eq!(base(json!({})).unwrap().student_guide, None);
+        assert_eq!(base(json!({"studentGuide":null})).unwrap().student_guide, Some(None));
+        let ok = base(json!({"studentGuide":{"url":" https://cdn.example.id/guide.png ","alt":" Max, the Braemar guide "}})).unwrap();
+        assert_eq!(
+            ok.student_guide,
+            Some(Some(StudentGuide { url: "https://cdn.example.id/guide.png".into(), alt: "Max, the Braemar guide".into() }))
+        );
+        assert!(base(json!({"studentGuide":{"url":"/api/v1/sis-service/tenant-logos/a.png","alt":"Guide"}})).is_some());
+        for bad in [
+            json!({"url":"javascript:alert(1)","alt":"x"}),
+            json!({"url":"http://cdn.example.id/g.png","alt":"x"}),
+            json!({"url":"//cdn.example.id/g.png","alt":"x"}),
+            json!({"url":"https://cdn.example.id/g.png","alt":" "}),
+            json!({"url":"https://cdn.example.id/g.png","alt":"x".repeat(201)}),
+            json!({"url":"https://cdn.example.id/g.png"}),
+            json!({"url":"https://cdn.example.id/g.png","alt":"x","extra":1}),
+        ] {
+            assert!(base(json!({"studentGuide":bad.clone()})).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
     fn profile_input_takes_name_and_brand_only() {
         let profile = |v| serde_json::from_value::<ProfileInput>(v).ok().and_then(ProfileInput::validated);
         assert!(profile(json!({"expectedVersion":3,"name":"Yayasan B","brand":{"primaryColor":"#112233"}})).is_some());
@@ -639,6 +772,8 @@ mod tests {
             json!({"expectedVersion":3,"name":"X","staffEmailDomains":["b.example.id"]}),
             json!({"expectedVersion":3,"name":"X","staffSignIn":{"methods":["password"],"googleSatisfiesMfa":true}}),
             json!({"expectedVersion":3,"name":"X","defaultLocale":"en"}),
+            json!({"expectedVersion":3,"name":"X","studentGuide":null}),
+            json!({"expectedVersion":3,"name":"X","legalLinks":null}),
             json!({"expectedVersion":0,"name":"X"}),
             json!({"expectedVersion":3,"name":"X","brand":{"logoUrl":"javascript:alert(1)"}}),
             json!({"expectedVersion":3,"name":"X","brand":{"emailColour":"#fff"}}),
@@ -702,12 +837,14 @@ mod tests {
         let school = |v| serde_json::from_value::<SchoolInput>(v).ok().and_then(SchoolInput::validated);
         assert!(school(json!({"name":"IISS","code":"IISS","gradeFrom":7,"gradeTo":9})).is_some());
         assert!(school(json!({"name":"IISS"})).is_some());
+        assert_eq!(school(json!({"name":"Braemar","timeZone":"America/Toronto"})).unwrap().time_zone.as_deref(), Some("America/Toronto"));
         for bad in [
             json!({"name":"IISS","gradeFrom":7}),
             json!({"name":"IISS","gradeFrom":9,"gradeTo":7}),
             json!({"name":"IISS","gradeFrom":0,"gradeTo":14}),
             json!({"name":"IISS","code":"iiss"}),
             json!({"name":" "}),
+            json!({"name":"IISS","timeZone":"Europe/London"}),
         ] {
             assert!(school(bad.clone()).is_none(), "{bad}");
         }

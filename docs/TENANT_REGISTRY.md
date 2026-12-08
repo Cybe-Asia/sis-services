@@ -124,7 +124,13 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
                   "mfaGraceUntil": null},     // optional ISO date; only relaxes MFA enrolment after a Google sign-in
   "defaultLocale": "en",                      // optional: "en" or "id"; null clears it, absent keeps it
   "applyBrandToApps": true,                   // optional: paint the brand colours into Student, Teacher and Parent; absent keeps it
-  "readAloudVoices": {"en": "en-ca-victoria", "id": null} // optional: read-aloud voice keys; null clears, absent keeps
+  "readAloudVoices": {"en": "en-ca-victoria", "id": null}, // optional: read-aloud voice keys; null clears, absent keeps
+  "studentGuide": {"url": "https://…/guide.png", "alt": "…"},
+                                             // optional: Student sign-in guide; url as logoUrl, alt 1–200 characters;
+                                             // null clears it, absent keeps it
+  "region": "CA-ON",                         // optional: "ID" or "CA-ON"; null clears it (Indonesia), absent keeps it
+  "legalLinks": {"termsUrl": "https://…", "privacyUrl": "https://…"}
+                                             // optional: https only, either may be left out; null clears, absent keeps
 }
 ```
 
@@ -155,6 +161,19 @@ longer listed reads as null in both). A change writes `TenantRegistryAudit` `rea
 and `after` (`[en, id]`, `""` = none) and the actor (`X-Platform-Actor`, or the Owner's staff id). The tenant's Owner
 may change it too, through the profile PUT below.
 
+`studentGuide` is the guide character on the Student sign-in page. Unset (`null`), the Student web shows the
+product's neutral Digital School owl; `TENANT-001` keeps its built-in Nadia whatever is stored. The Student web shows
+only an https `url`: host the picture with the logo upload below (or any https address). Platform-only, like
+`defaultLocale`; it is outside `brand` so that an Owner's profile save, which replaces the brand, cannot clear it.
+
+`region` (batch 7) is the tenant's time zone, currency and country, from a closed list of presets: `ID` = Asia/Jakarta,
+IDR, ID; `CA-ON` = America/Toronto, CAD, CA. Every read returns it resolved, `{"key": "CA-ON", "timeZone":
+"America/Toronto", "currency": "CAD", "country": "CA"}`; unset (`key` null) reads as `ID`, so every tenant from before
+(IIEC included) keeps Jakarta time and rupiah. A change is audited (`region.changed`). Platform-only.
+
+`legalLinks` are the tenant's own Terms of Service and privacy notice, linked from Parent sign-in; unset (`null`)
+the apps keep the product's own wording. Platform-only and outside `brand`, like `studentGuide`.
+
 `409`: `TENANT_EXISTS`, `VERSION_CONFLICT` (with the current `version`), `HOST_TAKEN` (with the `host` another
 tenant serves), `STAFF_EMAIL_DOMAIN_TAKEN` (with the `staffEmailDomain` another tenant owns), `TENANT_ARCHIVED`. `404 TENANT_NOT_FOUND` on an update of an unknown tenant. Hosts and staff email
 domains left out of their lists are released. The PUT replaces every field, brand included: a brand field left out is cleared, so send back
@@ -176,7 +195,10 @@ once in `total`), counted now: `{"tenantId", "countedAt": RFC 3339, "total": 2, 
 ### `PUT /api/v1/sis-service/platform/tenants/{tenantId}/schools/{schoolId}`
 
 Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "code": "SMPC", "gradeFrom": 7,
-"gradeTo": 9}`. `code` is optional (upper-case, up to 16); grades are both present or both absent, 1–13, from ≤ to.
+"gradeTo": 9, "timeZone": null}`. `code` is optional (upper-case, up to 16); grades are both present or both absent, 1–13, from ≤ to.
+`timeZone` is optional: the school's own zone when it differs from its tenant's region (a zone of a listed region);
+left out it is cleared and the school follows the tenant. Reads list each school's effective `timeZone` and its stored
+`ownTimeZone` (null = the tenant's).
 `409`: `SCHOOL_ID_TAKEN` (the id belongs to another tenant), `DUPLICATE_SCHOOL` (two School nodes already share it),
 `TENANT_ARCHIVED`.
 
@@ -228,7 +250,7 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
 - `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…},
-  "readAloudVoices": {…}}` (brand and the optional `readAloudVoices` as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn`, `defaultLocale` and `applyBrandToApps` are platform-only
+  "readAloudVoices": {…}}` (brand and the optional `readAloudVoices` as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn`, `defaultLocale`, `applyBrandToApps`, `studentGuide`, `region` and `legalLinks` are platform-only
   (they decide who can sign in, and how): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 
@@ -272,11 +294,12 @@ unknown id, host or domain; the caller refuses the request. `200`:
             "shortName": "IIEC", "letterhead": {"lines": ["IIEC SCHOOL", "Admissions Office"]},
             "contact": {"phone": null, "email": null, "addressLines": []}},
   "hosts": ["elearning.twsi.school", "…"], "staffEmailDomains": ["iiec.school"],
-  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "defaultLocale": null,
+  "staffSignIn": {"methods": ["google"], "googleSatisfiesMfa": true, "mfaGraceUntil": null}, "defaultLocale": null, "studentGuide": null,
+  "region": {"key": null, "timeZone": "Asia/Jakarta", "currency": "IDR", "country": "ID"}, "legalLinks": null,
   "readAloudVoices": {"en": null, "id": null}, "readAloudVoiceIds": {"en": null, "id": null},
   "webHosts": [{"parent": "parent-staging.twsi.school", "learning": "lms-staging.twsi.school"}], "version": 3,
   "schools": [{"schoolId": "SCH-IIHS", "name": "International Islamic High School", "code": "IIHS",
-               "gradeFrom": 10, "gradeTo": 12, "status": "active"}]
+               "gradeFrom": 10, "gradeTo": 12, "status": "active", "timeZone": "Asia/Jakarta", "ownTimeZone": null}]
 }
 ```
 

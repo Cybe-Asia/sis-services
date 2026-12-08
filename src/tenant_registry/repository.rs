@@ -1,7 +1,7 @@
 //! Graph reads and writes for the tenant registry. Every write locks the Tenant node first, so writes to one
 //! tenant (and its schools) run one at a time; tenant-id, host and staff email domain uniqueness are also graph
 //! constraints.
-use super::model::{Brand, ProfileInput, ReadAloudVoices, SchoolInput, StaffSignIn, Status, TenantInput};
+use super::model::{Brand, LegalLinks, ProfileInput, ReadAloudVoices, SchoolInput, StaffSignIn, Status, TenantInput};
 use crate::handlers::auth_helper::AdminActor;
 use crate::academic_staffing::repository::{refuse, unavailable, Failure};
 use axum::http::StatusCode;
@@ -38,6 +38,7 @@ struct SchoolRow {
     grade_from: Option<i64>,
     grade_to: Option<i64>,
     status: Option<String>,
+    time_zone: Option<String>,
 }
 
 const VIEW: &str = "OPTIONAL MATCH (t)-[:SERVES_HOST]->(h:TenantHost) WITH t, h ORDER BY h.host \
@@ -54,10 +55,10 @@ coalesce(t.contact_address_lines, []) AS contact_address_lines, \
 t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa AS sign_in_google_mfa, \
 t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
 coalesce(t.web_hosts, []) AS web_hosts, t.default_locale AS default_locale, \
-t.read_aloud_voice_en AS read_aloud_voice_en, t.read_aloud_voice_id AS read_aloud_voice_id, t.version AS version, hosts, domains, \
+t.read_aloud_voice_en AS read_aloud_voice_en, t.read_aloud_voice_id AS read_aloud_voice_id, t.student_guide_url AS student_guide_url, t.student_guide_alt AS student_guide_alt, t.region AS region, t.terms_url AS terms_url, t.privacy_url AS privacy_url, t.version AS version, hosts, domains, \
 coalesce(t.apply_brand_to_apps, false) AS apply_brand_to_apps, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
-code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
+code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status, time_zone:s.time_zone} END) AS schools";
 
 /// The stored staff sign-in setting, or the tenant's default (ADR 0031): readers never see it missing.
 fn staff_sign_in(row: &Row, tenant: &str) -> Result<StaffSignIn, Failure> {
@@ -77,6 +78,8 @@ fn view(row: &Row) -> Result<Value, Failure> {
     let schools: Vec<SchoolRow> = row.get("schools").map_err(unavailable)?;
     let tenant: String = row.get("tenant_id").map_err(unavailable)?;
     let sign_in = staff_sign_in(row, &tenant)?;
+    let stored_region = text("region")?;
+    let region = super::region::resolve(stored_region.as_deref());
     let (voices, voice_ids) = super::read_aloud_voices::view(
         text("read_aloud_voice_en")?.as_deref(),
         text("read_aloud_voice_id")?.as_deref(),
@@ -109,11 +112,23 @@ fn view(row: &Row) -> Result<Value, Failure> {
         "applyBrandToApps": row.get::<bool>("apply_brand_to_apps").map_err(unavailable)?,
         "readAloudVoices": voices,
         "readAloudVoiceIds": voice_ids,
+        "studentGuide": match (text("student_guide_url")?, text("student_guide_alt")?) {
+            (Some(url), Some(alt)) => json!({"url": url, "alt": alt}),
+            _ => Value::Null,
+        },
+        // Always resolved (unset = Indonesia), so readers need no defaults of their own; `key` null = unset.
+        "legalLinks": match (text("terms_url")?, text("privacy_url")?) {
+            (None, None) => Value::Null,
+            (terms, privacy) => json!({"termsUrl": terms, "privacyUrl": privacy}),
+        },
+        "region": {"key": stored_region, "timeZone": region.time_zone, "currency": region.currency, "country": region.country},
         "webHosts": row.get::<Vec<String>>("web_hosts").map_err(unavailable)?.iter().filter_map(|p| web_host_json(p)).collect::<Vec<_>>(),
         "version": row.get::<i64>("version").map_err(unavailable)?,
         "schools": schools.into_iter().map(|s| json!({
             "schoolId": s.school_id, "name": s.name, "code": s.code,
             "gradeFrom": s.grade_from, "gradeTo": s.grade_to, "status": s.status,
+            "timeZone": s.time_zone.clone().unwrap_or_else(|| region.time_zone.to_owned()),
+            "ownTimeZone": s.time_zone,
         })).collect::<Vec<_>>(),
     }))
 }
@@ -329,6 +344,24 @@ pub(super) async fn write_tenant(tx: &mut Txn, tenant: &str, input: &TenantInput
     if let Some(voices) = &input.read_aloud_voices {
         save_read_aloud_voices(tx, &tenant, voices.as_ref(), actor.as_deref().unwrap_or("platform-token")).await?;
     }
+    if let Some(guide) = &input.student_guide {
+        let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.student_guide_url=$url, t.student_guide_alt=$alt")
+            .param("tenant", tenant.as_str())
+            .param("url", guide.as_ref().map(|g| g.url.clone()))
+            .param("alt", guide.as_ref().map(|g| g.alt.clone()));
+        tx.run(q).await.map_err(unavailable)?;
+    }
+    if let Some(links) = &input.legal_links {
+        let link = |f: fn(&LegalLinks) -> &Option<String>| links.as_ref().and_then(|l| f(l).clone());
+        let q = query("MATCH (t:Tenant {tenant_id:$tenant}) SET t.terms_url=$terms, t.privacy_url=$privacy")
+            .param("tenant", tenant.as_str())
+            .param("terms", link(|l| &l.terms_url))
+            .param("privacy", link(|l| &l.privacy_url));
+        tx.run(q).await.map_err(unavailable)?;
+    }
+    if let Some(region) = &input.region {
+        save_region(tx, &tenant, region.as_deref(), actor.as_deref()).await?;
+    }
     if let Some(host) = claim(tx, &tenant, HOSTS, &input.hosts).await? {
         return Err(refuse(StatusCode::CONFLICT, "HOST_TAKEN", json!({"host": host})));
     }
@@ -392,6 +425,19 @@ async fn save_default_locale(tx: &mut Txn, tenant: &str, locale: Option<&str>, a
           before_locale:before, after_locale:coalesce($locale, ''), actor:$actor, at:datetime()})")
         .param("tenant", tenant)
         .param("locale", locale.map(str::to_owned))
+        .param("actor", actor.unwrap_or("platform-token"));
+    tx.run(q).await.map_err(unavailable)
+}
+
+/// Replaces (or with `None` clears) the region; a change is audited, since it moves school days and the currency.
+async fn save_region(tx: &mut Txn, tenant: &str, region: Option<&str>, actor: Option<&str>) -> Result<(), Failure> {
+    let q = query("MATCH (t:Tenant {tenant_id:$tenant}) WITH t, coalesce(t.region, '') AS before \
+        SET t.region=$region \
+        WITH before WHERE before <> coalesce($region, '') \
+        CREATE (:TenantRegistryAudit {id:randomUUID(), tenant_id:$tenant, action:'region.changed', \
+          before_region:before, after_region:coalesce($region, ''), actor:$actor, at:datetime()})")
+        .param("tenant", tenant)
+        .param("region", region.map(str::to_owned))
         .param("actor", actor.unwrap_or("platform-token"));
     tx.run(q).await.map_err(unavailable)
 }
@@ -461,14 +507,16 @@ pub(super) async fn write_school(tx: &mut Txn, tenant: &str, school: &str, input
     }
     let q = query("MATCH (t:Tenant {tenant_id:$tenant}) \
         MERGE (s:School {tenant_id:$tenant, school_id:$school}) ON CREATE SET s.status='active', s.created_at=datetime() \
-        SET s.school_name=$name, s.school_code=$code, s.grade_from=$from, s.grade_to=$to, s.updated_at=datetime() \
+        SET s.school_name=$name, s.school_code=$code, s.grade_from=$from, s.grade_to=$to, s.time_zone=$zone, \
+          s.updated_at=datetime() \
         MERGE (s)-[:BELONGS_TO_TENANT]->(t)")
         .param("tenant", tenant.as_str())
         .param("school", school.as_str())
         .param("name", input.name.clone())
         .param("code", input.code.clone())
         .param("from", input.grade_from)
-        .param("to", input.grade_to);
+        .param("to", input.grade_to)
+        .param("zone", input.time_zone.clone());
     tx.run(q).await.map_err(unavailable)
 }
 
