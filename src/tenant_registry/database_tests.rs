@@ -710,3 +710,41 @@ async fn student_count_counts_active_enrolments_of_the_tenant_only() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn apply_brand_to_apps_is_platform_only_off_by_default_and_kept_when_absent() {
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or("parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", password).await.unwrap();
+    let s = state(&g);
+    let k = uuid::Uuid::new_v4().simple().to_string()[..12].to_uppercase();
+    let tenant = format!("TENANT-P{k}");
+    let domain = format!("p{}.example.id", k.to_lowercase());
+    let put = |v: Value| put_tenant(State(s.clone()), admin(), Path(tenant.clone()), tenant_body(v));
+    let body = |version: i64, flag: Option<bool>| {
+        let mut v = json!({"expectedVersion": version, "name": "Yayasan P", "staffEmailDomains": [domain],
+            "brand": {"primaryColor": "#003768"}});
+        if let Some(flag) = flag {
+            v["applyBrandToApps"] = json!(flag);
+        }
+        v
+    };
+    let Json(created) = put(body(0, None)).await.unwrap();
+    assert_eq!(created["applyBrandToApps"], false, "never set = off");
+    let Json(on) = put(body(1, Some(true))).await.unwrap();
+    assert_eq!(on["applyBrandToApps"], true);
+    let Json(kept) = put(body(2, None)).await.unwrap();
+    assert_eq!(kept["applyBrandToApps"], true, "an older Console that omits it keeps it");
+    let Json(read_back) = get_tenant(State(s.clone()), read(), Path(tenant.clone())).await.unwrap();
+    assert_eq!(read_back["applyBrandToApps"], true);
+    assert_eq!(read_back["brand"]["primaryColor"], "#003768");
+    let Json(off) = put(body(3, Some(false))).await.unwrap();
+    assert_eq!(off["applyBrandToApps"], false);
+    // The Owner's profile PUT carries `brand` only; the flag is not a brand field there.
+    assert!(serde_json::from_value::<ProfileInput>(json!({"expectedVersion": 4, "name": "Yayasan P",
+        "brand": {"applyBrandToApps": true}})).is_err());
+    g.run(query("MATCH (t:Tenant {tenant_id:$t}) OPTIONAL MATCH (t)-[r]-(n) DETACH DELETE t, n").param("t", tenant.as_str()))
+        .await
+        .unwrap();
+}
