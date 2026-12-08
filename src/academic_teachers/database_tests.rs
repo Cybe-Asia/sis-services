@@ -10,7 +10,7 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
         .await
         .unwrap();
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
-    let (from, to) = model::window_ms(chrono::NaiveDate::from_ymd_opt(2026, 10, 26).unwrap());
+    let (from, to) = model::window_ms(chrono::NaiveDate::from_ymd_opt(2026, 10, 26).unwrap(), crate::tenant_registry::region::JAKARTA);
     let meeting = |id: &str, class: &str, teacher: &str, starts: i64, status: &str| {
         format!("CREATE(:LearningClassMeeting {{key:'{id}',id:'{id}',school_id:'school',tenant_id:'tenant',class_id:'{class}',teacher_id:'{teacher}',academic_year:'2026/2027',room_id:'r-1',starts_at:{starts},ends_at:{},status:'{status}',payload:'{{\"subject\":\"mathematics\",\"title\":\"Mathematics\"}}'}})", starts + 2_400_000)
     };
@@ -67,7 +67,7 @@ async fn teacher_list_reads_one_school_year_and_week_for_its_administrators() {
     assert_eq!(s.activities[0].title["id"], "Sepak bola");
     let staff: Vec<_> = s.staff.iter().map(|p| (p.id.as_str(), p.active)).collect();
     assert_eq!(staff, vec![("t1", true), ("t2", true), ("t3", false)]);
-    let r = model::report(&s).unwrap();
+    let r = model::report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     assert_eq!(
         r.teachers
             .iter()

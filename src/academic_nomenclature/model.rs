@@ -303,7 +303,7 @@ pub struct SchoolFacts {
     pub years: Vec<String>,
     /// `(code, name)` of the subjects in the school's plans, latest plan first.
     pub subjects: Vec<(String, String)>,
-    /// Today in WIB, for the current academic year.
+    /// Today in the school's zone, for the current academic year.
     pub today: chrono::NaiveDate,
 }
 

@@ -49,15 +49,15 @@ struct Lookup {
     school_id: String,
     tenant_id: String,
     academic_year: String,
-    /// Any date of the school week to read; today (WIB) when absent.
+    /// Any date of the school week to read; the school's today when absent.
     week: Option<String>,
 }
 impl Lookup {
-    fn week(&self) -> Option<(NaiveDate, NaiveDate)> {
+    fn week(&self, zone: crate::tenant_registry::region::Zone) -> Option<(NaiveDate, NaiveDate)> {
         let anchor = match &self.week {
             Some(day) if day.len() == 10 => NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?,
             Some(_) => return None,
-            None => model::today_wib(chrono::Utc::now().timestamp_millis()),
+            None => model::today(chrono::Utc::now().timestamp_millis(), zone),
         };
         Some(model::school_week(anchor))
     }
@@ -77,10 +77,14 @@ async fn read(
     headers: &HeaderMap,
     q: &Lookup,
 ) -> Result<(model::Report, Value), Failure> {
-    let (monday, friday) = q
-        .week()
-        .filter(|_| q.valid())
-        .ok_or_else(|| failure(StatusCode::BAD_REQUEST))?;
+    if !q.valid() {
+        return Err(failure(StatusCode::BAD_REQUEST));
+    }
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &q.tenant_id, school: &q.school_id }
+        .read(&state.graph)
+        .await
+        .map_err(unavailable)?;
+    let (monday, friday) = q.week(zone).ok_or_else(|| failure(StatusCode::BAD_REQUEST))?;
     let session = crate::learning_access::school_staff_actor(
         &state.config,
         headers,
@@ -95,7 +99,7 @@ async fn read(
         {
             return Err(failure(StatusCode::FORBIDDEN));
         }
-        let (from, to) = model::window_ms(monday);
+        let (from, to) = model::window_ms(monday, zone);
         let snapshot = repository::snapshot(
             &state.graph,
             &q.school_id,
@@ -106,7 +110,7 @@ async fn read(
         )
         .await
         .map_err(unavailable)?;
-        model::report(&snapshot).ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE))
+        model::report(&snapshot, zone).ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE))
     })
     .await?;
     if crate::learning_access::school_staff_actor(

@@ -302,7 +302,8 @@ pub async fn teacher_calendar(
         .param("to", w.to.clone())
         .param("after", w.cursor()?);
     let mut page = crate::education_calendar::window::page(graph, q).await?;
-    let (start, end) = crate::learning_access::timetable::reads::window_ms(&w.from, &w.to)?;
+    let zone = crate::tenant_registry::region::ZoneOf::Section(section).read(graph).await?;
+    let (start, end) = crate::learning_access::timetable::reads::window_ms(&w.from, &w.to, zone)?;
     let q=teacher_query(member,&format!("{} AND m.starts_at<$end AND m.starts_at>=$earliest RETURN DISTINCT m.payload AS payload,m.starts_at AS starts,m.id AS id ORDER BY starts,id LIMIT 201",crate::learning_access::timetable::reads::PUBLISHED),Some(section),false,false).param("end",end as i64).param("earliest",start.saturating_sub(12*3_600_000) as i64);
     page["classMeetings"] =
         crate::learning_access::timetable::reads::published_in_window(graph, q, start, end).await?;

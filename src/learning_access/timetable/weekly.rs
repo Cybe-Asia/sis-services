@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest range one call may publish; callers apply a term month by month.
 pub const MAX_DAYS: i64 = 31;
-const WIB_MS: i64 = 25_200_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,7 +25,7 @@ pub struct Slot {
     pub key: String,
     /// ISO weekday, Monday = 1 .. Friday = 5.
     pub weekday: u8,
-    /// Local school time (WIB) "HH:MM".
+    /// Local school time "HH:MM" in the school's zone (WIB for IIEC, Toronto time for Braemar).
     pub start: String,
     pub end: String,
     pub course_id: String,
@@ -49,7 +48,7 @@ pub struct Weekly {
     pub tenant_id: String,
     pub class_id: String,
     pub academic_year: String,
-    /// Inclusive WIB dates "YYYY-MM-DD".
+    /// Inclusive local dates "YYYY-MM-DD" in the school's zone.
     pub from: String,
     pub to: String,
     pub slots: Vec<Slot>,
@@ -118,8 +117,9 @@ impl Weekly {
             && uuid::Uuid::parse_str(&self.operation_id)
                 .is_ok_and(|id| id.hyphenated().to_string() == self.operation_id)
     }
-    /// Every school-weekday occurrence in the range, ordered by start; material not yet assigned.
-    pub fn occurrences(&self) -> Vec<(String, Meeting)> {
+    /// Every school-weekday occurrence in the range, ordered by start; material not yet assigned. Slot times are
+    /// the school's wall clock; one that a daylight-saving jump skips is left out.
+    pub fn occurrences(&self, zone: crate::tenant_registry::region::Zone) -> Vec<(String, Meeting)> {
         let (Some(from), Some(to)) = (date(&self.from), date(&self.to)) else {
             return vec![];
         };
@@ -128,7 +128,7 @@ impl Weekly {
             let weekday = day.weekday().number_from_monday() as u8;
             for s in self.slots.iter().filter(|s| s.weekday == weekday) {
                 let at = |t: &str| {
-                    clock(t).map(|t| day.and_time(t).and_utc().timestamp_millis() - WIB_MS)
+                    clock(t).and_then(|t| crate::tenant_registry::region::local_ms(zone, day.and_time(t)))
                 };
                 let (Some(starts), Some(ends)) = (at(&s.start), at(&s.end)) else {
                     continue;
@@ -288,11 +288,13 @@ async fn apply_locked(
         if field::<String>(&r,"actor")?!=actor || field::<String>(&r,"role")?!=role || field::<String>(&r,"request")?!=request{return Err(conflict());}
         return serde_json::from_str(&field::<String>(&r,"receipt")?).map_err(|_|unavailable());
     }
-    let mut occurrences = input.occurrences();
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &input.tenant_id, school: &input.school_id };
+    let zone = crate::tenant_registry::region::ZoneOf::from_row(repository::one(tx, zone.query()).await?);
+    let mut occurrences = input.occurrences(zone);
     if !input.materials.is_empty() {
         let since = input.sequence_from.as_deref().unwrap_or(&input.from);
         let (since_ms, _) =
-            super::reads::window_ms(since, since).map_err(|_| failure(StatusCode::BAD_REQUEST))?;
+            super::reads::window_ms(since, since, zone).map_err(|_| failure(StatusCode::BAD_REQUEST))?;
         let first = occurrences
             .first()
             .map(|(_, m)| m.starts_at)
@@ -325,7 +327,7 @@ async fn apply_locked(
             if field::<String>(&r,"status")?=="published"{existing+=1;}else{skipped.push(json!({"id":m.id,"slot":slot,"startsAt":m.starts_at,"issues":[{"code":"ARCHIVED"}]}));}
             continue;
         }
-        let issues = validation::issues(tx, m, now).await?;
+        let issues = validation::issues(tx, m, now, zone).await?;
         if !issues.is_empty() {
             skipped.push(json!({"id":m.id,"slot":slot,"startsAt":m.starts_at,"issues":issues.iter().map(|c|json!({"code":c})).collect::<Vec<_>>()}));
             continue;

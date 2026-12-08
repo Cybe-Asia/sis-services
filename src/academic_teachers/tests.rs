@@ -9,7 +9,7 @@ fn day(s: &str) -> NaiveDate {
 /// Epoch ms of a school-time (WIB) date and "HH:MM".
 fn at(date: &str, time: &str) -> u64 {
     let (h, m) = time.split_once(':').unwrap();
-    let (from, _) = window_ms(day(date));
+    let (from, _) = window_ms(day(date), crate::tenant_registry::region::JAKARTA);
     (from + (h.parse::<i64>().unwrap() * 60 + m.parse::<i64>().unwrap()) * 60_000) as u64
 }
 fn section(id: &str, grade: &str, homeroom: Option<&str>) -> Section {
@@ -80,7 +80,7 @@ fn the_school_week_runs_monday_to_friday_and_a_weekend_looks_ahead() {
 
 #[test]
 fn the_window_is_monday_midnight_to_saturday_midnight_school_time() {
-    let (from, to) = window_ms(day("2026-10-26"));
+    let (from, to) = window_ms(day("2026-10-26"), crate::tenant_registry::region::JAKARTA);
     assert_eq!(
         from,
         chrono::DateTime::parse_from_rfc3339("2026-10-25T17:00:00Z")
@@ -88,8 +88,19 @@ fn the_window_is_monday_midnight_to_saturday_midnight_school_time() {
             .timestamp_millis()
     );
     assert_eq!(to - from, 5 * 86_400_000);
-    assert_eq!(today_wib(from), day("2026-10-26"));
-    assert_eq!(today_wib(from - 1), day("2026-10-25"));
+    assert_eq!(today(from, crate::tenant_registry::region::JAKARTA), day("2026-10-26"));
+    assert_eq!(today(from - 1, crate::tenant_registry::region::JAKARTA), day("2026-10-25"));
+}
+
+#[test]
+fn a_toronto_school_week_starts_at_its_own_midnight() {
+    let toronto = crate::tenant_registry::region::zone("America/Toronto");
+    let (from, to) = window_ms(day("2026-12-07"), toronto);
+    let utc = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+    // Monday 00:00 EST = 05:00 UTC; Saturday 00:00 EST = 05:00 UTC.
+    assert_eq!((from, to), (utc("2026-12-07T05:00:00Z"), utc("2026-12-12T05:00:00Z")));
+    // 22:00 Sunday in Toronto is already Monday in Jakarta.
+    assert_eq!(today(utc("2026-12-07T03:00:00Z"), toronto), day("2026-12-06"));
 }
 
 #[test]
@@ -133,7 +144,7 @@ fn who_teaches_what_and_the_scheduled_load_come_from_the_week() {
         ],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let t1 = find(&r, "T1");
     assert_eq!(t1.subjects, vec!["mathematics", "science"]);
     assert_eq!(t1.lessons, 3);
@@ -220,7 +231,7 @@ fn overlapping_lessons_in_two_classes_clash_but_back_to_back_or_one_class_do_not
         ],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let t = find(&r, "T1");
     assert_eq!(
         t.warnings[0],
@@ -297,7 +308,7 @@ fn load_outside_the_default_limits_is_flagged_and_an_empty_week_is_not() {
         lessons,
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     assert_eq!(find(&r, "BUSY").scheduled_periods, 25.0);
     assert_eq!(codes(find(&r, "BUSY")), vec!["OVERLOAD"]);
     assert_eq!(find(&r, "EVEN").scheduled_periods, 18.0);
@@ -309,7 +320,7 @@ fn load_outside_the_default_limits_is_flagged_and_an_empty_week_is_not() {
         lessons: vec![],
         ..s
     };
-    let r = report(&quiet).unwrap();
+    let r = report(&quiet, crate::tenant_registry::region::JAKARTA).unwrap();
     assert!(r.teachers.iter().all(|t| t.warnings.is_empty()));
     assert_eq!(r.lessons, 0);
 }
@@ -345,7 +356,7 @@ fn inactive_holders_are_listed_and_idle_inactive_staff_are_not() {
         ],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let ids: Vec<_> = r
         .teachers
         .iter()
@@ -384,7 +395,7 @@ fn lessons_of_classes_outside_the_year_are_ignored() {
         )],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     assert_eq!(find(&r, "T1").lessons, 0);
     assert_eq!(r.lessons, 0);
 }
@@ -397,7 +408,7 @@ fn more_than_the_bound_of_teachers_is_refused() {
             .collect(),
         ..Default::default()
     };
-    assert!(report(&s).is_none());
+    assert!(report(&s, crate::tenant_registry::region::JAKARTA).is_none());
 }
 
 #[test]
@@ -405,15 +416,15 @@ fn the_lookup_accepts_only_its_own_fields_and_a_real_date() {
     let parse = |v| serde_json::from_value::<Lookup>(v);
     let ok = parse(json!({"schoolId":"SCH-IISS","tenantId":"TENANT-001","academicYear":"2026/2027","week":"2026-10-28"})).unwrap();
     assert!(ok.valid());
-    assert_eq!(ok.week(), Some((day("2026-10-26"), day("2026-10-30"))));
+    assert_eq!(ok.week(crate::tenant_registry::region::JAKARTA), Some((day("2026-10-26"), day("2026-10-30"))));
     assert!(parse(
         json!({"schoolId":"SCH-IISS","tenantId":"TENANT-001","academicYear":"2026","staff":"x"})
     )
     .is_err());
     let bad_week = parse(json!({"schoolId":"SCH-IISS","tenantId":"TENANT-001","academicYear":"2026","week":"2026-13-01"})).unwrap();
-    assert_eq!(bad_week.week(), None);
+    assert_eq!(bad_week.week(crate::tenant_registry::region::JAKARTA), None);
     let short = parse(json!({"schoolId":"SCH-IISS","tenantId":"TENANT-001","academicYear":"2026","week":"2026-1-1"})).unwrap();
-    assert_eq!(short.week(), None);
+    assert_eq!(short.week(crate::tenant_registry::region::JAKARTA), None);
     let bad_school =
         parse(json!({"schoolId":"SCH IISS","tenantId":"TENANT-001","academicYear":"2026"}))
             .unwrap();
@@ -442,7 +453,7 @@ fn the_wire_shape_matches_the_documented_contract() {
         )],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let teacher = serde_json::to_value(&r.teachers[0]).unwrap();
     let mut keys: Vec<_> = teacher.as_object().unwrap().keys().cloned().collect();
     keys.sort();
@@ -563,7 +574,7 @@ fn planned_hours_and_the_plan_warnings_come_from_assignments() {
         ],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let t1 = find(&r, "T1");
     assert_eq!(t1.planned_periods, 6);
     assert_eq!(t1.subjects, vec!["mathematics", "science"]);
@@ -657,7 +668,7 @@ fn without_lessons_in_the_week_the_timetable_is_not_compared_with_the_plan() {
         assignments: vec![assignment("7A", "mathematics", "T1", 4)],
         ..Default::default()
     };
-    let r = report(&s).unwrap();
+    let r = report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     assert!(find(&r, "T1").warnings.is_empty());
     assert!(r.subject_warnings.is_empty());
 }

@@ -308,6 +308,8 @@ async fn change_locked(
     let mut next_pv = pv;
     let mut issues = vec![];
     if input.action != Action::SaveDraft {
+        let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &m.tenant_id, school: &m.school_id };
+        let zone = crate::tenant_registry::region::ZoneOf::from_row(one(tx, zone.query()).await?);
         let Some(draft) = &draft else {
             return Err(conflict());
         };
@@ -319,7 +321,7 @@ async fn change_locked(
         let state = field::<String>(draft, "status")?;
         match input.action {
             Action::Validate if state == "draft" => {
-                issues = validation::issues(tx, m, now).await?;
+                issues = validation::issues(tx, m, now, zone).await?;
                 if input.ad_hoc {
                     issues = m.ad_hoc_issues(issues, now);
                 }
@@ -330,7 +332,7 @@ async fn change_locked(
                 }
             }
             Action::Publish if state == "validated" => {
-                issues = validation::issues(tx, m, now).await?;
+                issues = validation::issues(tx, m, now, zone).await?;
                 if input.ad_hoc {
                     issues = m.ad_hoc_issues(issues, now);
                 }

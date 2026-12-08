@@ -199,6 +199,13 @@ Creates the school (status `active`) or updates it: `{"name": "SMP Contoh", "cod
 `timeZone` is optional: the school's own zone when it differs from its tenant's region (a zone of a listed region);
 left out it is cleared and the school follows the tenant. Reads list each school's effective `timeZone` and its stored
 `ownTimeZone` (null = the tenant's).
+
+The school's clock (`region::ZoneOf`) is that effective zone, read per request: weekly timetable slots ("HH:MM" are
+the school's wall clock, daylight saving included), the school day and weekday of a meeting, calendar windows for
+Student, Parent and Teacher reads, holiday conflicts, the Teacher workload week, Student self check-in hours and date,
+Student push quiet hours and daily cap, and the nomenclature's current academic year. A school or tenant the graph
+does not know reads as Asia/Jakarta, so IIEC is unchanged. Still on WIB (follow-up): `school_portal::model::school_today`
+and the dates it guards, `authorization::model::today`, Parent request dates, and safety alert texts.
 `409`: `SCHOOL_ID_TAKEN` (the id belongs to another tenant), `DUPLICATE_SCHOOL` (two School nodes already share it),
 `TENANT_ARCHIVED`.
 

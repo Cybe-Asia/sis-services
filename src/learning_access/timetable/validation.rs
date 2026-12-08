@@ -18,10 +18,11 @@ pub(super) async fn issues(
     tx: &mut Txn,
     m: &Meeting,
     now: u64,
+    zone: crate::tenant_registry::region::Zone,
 ) -> Result<Vec<&'static str>, Failure> {
     let unavailable = || failure(StatusCode::SERVICE_UNAVAILABLE);
-    let mut issues = m.time_issues(now);
-    let (start, end) = m.dates().ok_or_else(unavailable)?;
+    let mut issues = m.time_issues(now, zone);
+    let (start, end) = m.dates(zone).ok_or_else(unavailable)?;
     let mut calendars=tx.execute(query("MATCH(r:EducationCalendarEntry {school_id:$school,tenant_id:$tenant,academic_year:$year,status:'published'}) WHERE r.audience='school' OR (r.audience='sections' AND $class IN r.section_ids) RETURN r.payload AS payload LIMIT 1001").param("school",m.school_id.clone()).param("tenant",m.tenant_id.clone()).param("year",m.academic_year.clone()).param("class",m.class_id.clone())).await.map_err(|_|unavailable())?;
     let mut years = vec![];
     let mut count = 0;

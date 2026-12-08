@@ -268,7 +268,10 @@ async fn facts(tx: &mut Txn, tenant: &str, school: &str) -> Result<SchoolFacts, 
         school_name: get(&name, "name")?,
         years,
         subjects,
-        today: crate::academic_teachers::model::today_wib(chrono::Utc::now().timestamp_millis()),
+        today: crate::academic_teachers::model::today(chrono::Utc::now().timestamp_millis(), {
+            use crate::tenant_registry::region::ZoneOf;
+            ZoneOf::from_row(one(tx, ZoneOf::School { tenant, school }.query()).await?)
+        }),
     })
 }
 

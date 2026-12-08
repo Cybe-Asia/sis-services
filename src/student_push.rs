@@ -12,7 +12,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::{Timelike, Utc};
+use chrono::Timelike;
 use repository::Claim;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,10 +30,8 @@ fn unavailable<E>(_: E) -> Failure {
 
 /// More Students than this in one notice is not one class.
 const MAX_STUDENTS: usize = 60;
-/// Pushes one class may get from Learning per school day (Asia/Jakarta).
+/// Pushes one class may get from Learning per school day (the school's zone).
 const DAILY_CAP: i64 = 20;
-/// Asia/Jakarta has no daylight saving.
-const WIB_OFFSET_HOURS: i64 = 7;
 
 /// What happened. Each maps to one Student notification category and one fixed lock-screen text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -115,9 +113,9 @@ fn push_payload(r: &Recipient, kind: Kind, reference: &str) -> Value {
     json!({"recipientId": r.id, "title": title, "body": body, "url": kind.url(reference)})
 }
 
-/// 21:00–06:00 WIB: a push is skipped, not delayed; the item is in the app anyway.
-fn quiet(hour_wib: u32) -> bool {
-    !(6..21).contains(&hour_wib)
+/// 21:00–06:00 school time: a push is skipped, not delayed; the item is in the app anyway.
+fn quiet(local_hour: u32) -> bool {
+    !(6..21).contains(&local_hour)
 }
 
 #[derive(Deserialize)]
@@ -202,7 +200,11 @@ async fn notify(
     )
     .await
     .map_err(unavailable)?;
-    let now = Utc::now() + chrono::Duration::hours(WIB_OFFSET_HOURS);
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &q.tenant_id, school: &q.school_id }
+        .read(&s.graph)
+        .await
+        .map_err(unavailable)?;
+    let now = crate::tenant_registry::region::local_now(zone);
     // A published paper can serve several classes: each class is told once.
     let key = format!(
         "{}|{}|{}|{}|{}",

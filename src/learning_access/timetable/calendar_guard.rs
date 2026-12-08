@@ -21,10 +21,12 @@ pub(crate) async fn check(tx: &mut Txn, c: &Change) -> Result<(), Failure> {
             .param("sections", e.section_ids.clone())
     };
     const FUTURE: &str = "MATCH(p:LearningClassMeeting {school_id:$school,tenant_id:$tenant}),(sec:Section {section_id:p.class_id,school_id:$school,tenant_id:$tenant}) WHERE coalesce(p.status,'published')='published' AND p.starts_at>timestamp() AND coalesce(p.academic_year,sec.academic_year)=$year";
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &e.tenant_id, school: &e.school_id };
+    let zone = crate::tenant_registry::region::ZoneOf::from_row(super::repository::one(tx, zone.query()).await?);
     if e.kind == "holiday" {
-        // Only meetings overlapping the holiday's WIB dates can conflict: bounded by an index range.
+        // Only meetings overlapping the holiday's dates in the school's zone can conflict: bounded by an index range.
         let (from, to) =
-            super::reads::window_ms(&e.start_date, &e.end_date).map_err(|_| unavailable())?;
+            super::reads::window_ms(&e.start_date, &e.end_date, zone).map_err(|_| unavailable())?;
         let row = tx
             .execute(scope(query(&format!("{FUTURE} AND p.starts_at<$to AND coalesce(p.ends_at,p.starts_at+1)>$from AND ($audience='school' OR p.class_id IN $sections) RETURN count(p) AS n"))).param("from", from as i64).param("to", to as i64))
             .await
@@ -46,8 +48,8 @@ pub(crate) async fn check(tx: &mut Txn, c: &Change) -> Result<(), Failure> {
         .map_err(|_| unavailable())?;
     let mut meetings = vec![];
     let date = |ms: i64| {
-        chrono::DateTime::from_timestamp_millis(ms + 25_200_000)
-            .map(|t| t.date_naive().to_string())
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map(|t| t.with_timezone(&zone).date_naive().to_string())
             .ok_or_else(unavailable)
     };
     while let Some(r) = rows.next(tx.handle()).await.map_err(|_| unavailable())? {

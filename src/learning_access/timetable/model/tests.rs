@@ -47,20 +47,20 @@ fn explicit_scopes_room_and_resource_ids_are_required() {
 #[test]
 fn school_day_and_future_use_jakarta_dates() {
     let mut m = meeting();
-    assert!(m.time_issues(1).is_empty());
-    assert_eq!(m.time_issues(m.starts_at), vec!["PAST_MEETING"]);
+    assert!(m.time_issues(1, crate::tenant_registry::region::JAKARTA).is_empty());
+    assert_eq!(m.time_issues(m.starts_at, crate::tenant_registry::region::JAKARTA), vec!["PAST_MEETING"]);
     m.starts_at = chrono::DateTime::parse_from_rfc3339("2030-01-11T16:30:00Z")
         .unwrap()
         .timestamp_millis() as u64;
     m.ends_at = m.starts_at + 3_600_000;
     assert_eq!(
-        m.time_issues(1),
+        m.time_issues(1, crate::tenant_registry::region::JAKARTA),
         vec!["CROSSES_SCHOOL_DAY", "NON_SCHOOL_DAY"]
     );
     m = meeting();
     m.starts_at += 5 * 86_400_000;
     m.ends_at += 5 * 86_400_000;
-    assert_eq!(m.time_issues(1), vec!["NON_SCHOOL_DAY"]);
+    assert_eq!(m.time_issues(1, crate::tenant_registry::region::JAKARTA), vec!["NON_SCHOOL_DAY"]);
 }
 #[test]
 fn new_drafts_and_immutable_operation_ids_are_bounded() {
@@ -130,8 +130,8 @@ fn a_class_started_now_may_fall_on_a_weekend_or_holiday_or_past_midnight_but_onl
         .timestamp_millis() as u64;
     m.ends_at = m.starts_at + 45 * 60_000;
     let now = m.starts_at - 60_000;
-    assert_eq!(m.time_issues(now), vec!["NON_SCHOOL_DAY"]);
-    assert!(m.ad_hoc_issues(m.time_issues(now), now).is_empty());
+    assert_eq!(m.time_issues(now, crate::tenant_registry::region::JAKARTA), vec!["NON_SCHOOL_DAY"]);
+    assert!(m.ad_hoc_issues(m.time_issues(now, crate::tenant_registry::region::JAKARTA), now).is_empty());
     assert!(m
         .ad_hoc_issues(vec!["NON_SCHOOL_DAY", "SCHOOL_HOLIDAY"], now)
         .is_empty());
@@ -161,9 +161,9 @@ fn a_class_started_now_may_fall_on_a_weekend_or_holiday_or_past_midnight_but_onl
         .timestamp_millis() as u64;
     late.ends_at = late.starts_at + 45 * 60_000;
     let late_now = late.starts_at - 60_000;
-    assert_eq!(late.time_issues(late_now), vec!["CROSSES_SCHOOL_DAY"]);
+    assert_eq!(late.time_issues(late_now, crate::tenant_registry::region::JAKARTA), vec!["CROSSES_SCHOOL_DAY"]);
     assert!(late
-        .ad_hoc_issues(late.time_issues(late_now), late_now)
+        .ad_hoc_issues(late.time_issues(late_now, crate::tenant_registry::region::JAKARTA), late_now)
         .is_empty());
     // Not a way to plan ahead or to book a long slot.
     assert_eq!(

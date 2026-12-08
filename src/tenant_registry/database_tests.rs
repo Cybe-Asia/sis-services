@@ -806,3 +806,34 @@ async fn apply_brand_to_apps_is_platform_only_off_by_default_and_kept_when_absen
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn a_school_clock_is_its_own_zone_else_its_tenant_region_else_jakarta() {
+    use super::region::{zone, ZoneOf, JAKARTA};
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert_eq!(uri, BOLT);
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+    g.run(query(
+        "CREATE(:Tenant {tenant_id:'TENANT-001'}) CREATE(:School {school_id:'SCH-IISS',tenant_id:'TENANT-001'}) \
+         CREATE(:Tenant {tenant_id:'TENANT-002',region:'CA-ON'}) \
+         CREATE(:School {school_id:'SCH-BRA',tenant_id:'TENANT-002'}) \
+         CREATE(:School {school_id:'SCH-BRA-JKT',tenant_id:'TENANT-002',time_zone:'Asia/Jakarta'}) \
+         CREATE(:Section {section_id:'BRA-11A',school_id:'SCH-BRA',tenant_id:'TENANT-002'}) \
+         CREATE(:Student {studentId:'ST-1'})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:'SCH-BRA',tenant_id:'TENANT-002'})",
+    ))
+    .await
+    .unwrap();
+    let toronto = zone("America/Toronto");
+    let school = |tenant, school| ZoneOf::School { tenant, school };
+    assert_eq!(school("TENANT-001", "SCH-IISS").read(&g).await.unwrap(), JAKARTA, "no region: Indonesia");
+    assert_eq!(school("TENANT-002", "SCH-BRA").read(&g).await.unwrap(), toronto, "the tenant region's zone");
+    assert_eq!(school("TENANT-002", "SCH-BRA-JKT").read(&g).await.unwrap(), JAKARTA, "the school's own zone wins");
+    assert_eq!(school("TENANT-002", "SCH-NONE").read(&g).await.unwrap(), toronto, "an unknown school: its tenant");
+    assert_eq!(school("TENANT-404", "SCH-NONE").read(&g).await.unwrap(), JAKARTA);
+    assert_eq!(ZoneOf::Section("BRA-11A").read(&g).await.unwrap(), toronto);
+    assert_eq!(ZoneOf::Student("ST-1").read(&g).await.unwrap(), toronto);
+    assert_eq!(ZoneOf::Student("ST-404").read(&g).await.unwrap(), JAKARTA);
+    g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
+}

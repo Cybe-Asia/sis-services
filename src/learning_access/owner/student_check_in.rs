@@ -1,15 +1,15 @@
 //! Student morning check-in from Learning: the attendance record of the school day in each enrolled section,
-//! stamped with this server's WIB clock. A record that already exists (a homeroom roll-call or an earlier
+//! stamped with the school's clock (its zone, else its tenant region's; WIB for IIEC). A record that already exists (a homeroom roll-call or an earlier
 //! check-in) is returned unchanged, so the homeroom teacher stays the authority over the day's attendance.
 use super::*;
-use chrono::{Datelike, Duration, Timelike, Utc};
+use chrono::{Datelike, Timelike};
 
-/// shortcut: one school start for every class (shared/student-attendance/v1: 07:30 WIB) and five minutes of
+/// shortcut: one school start for every class (shared/student-attendance/v1: 07:30 school time) and five minutes of
 /// grace; read it from the class's first meeting of the day once every timetable is published.
 const STARTS_AT: (u32, u32) = (7, 30);
 const GRACE_MINUTES: u32 = 5;
 
-/// shortcut: self check-in opens 05:00 and closes 15:59 WIB on Monday to Friday for every class; read the
+/// shortcut: self check-in opens 05:00 and closes 15:59 school time on Monday to Friday for every class; read the
 /// class's own day from its timetable once every timetable is published.
 const OPEN_HOURS: std::ops::RangeInclusive<u32> = 5..=15;
 
@@ -68,11 +68,15 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
     if a.role != "student" {
         return Err(failure(StatusCode::FORBIDDEN));
     }
-    let now = Utc::now() + Duration::hours(7);
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &q.tenant_id, school: &q.school_id }
+        .read(&s.graph)
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    let now = crate::tenant_registry::region::local_now(zone);
     if !open_at(now.weekday(), now.hour()) {
         return Err(failure(StatusCode::CONFLICT));
     }
-    let date = now.date_naive().to_string();
+    let date = now.date().to_string();
     let arrived = format!("{:02}:{:02}", now.hour(), now.minute());
     let cypher = record_cypher();
     let mut rows = s

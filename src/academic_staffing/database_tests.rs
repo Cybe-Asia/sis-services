@@ -466,6 +466,7 @@ async fn subject_plans_and_assignments_are_revisioned_audited_and_grant_learning
     // The teacher list reads the same plans and assignments.
     let (from, to) = crate::academic_teachers::model::window_ms(
         chrono::NaiveDate::from_ymd_opt(2026, 10, 26).unwrap(),
+        crate::tenant_registry::region::JAKARTA,
     );
     let s = crate::academic_teachers::repository::snapshot(
         &g,
@@ -479,7 +480,7 @@ async fn subject_plans_and_assignments_are_revisioned_audited_and_grant_learning
     .unwrap();
     assert_eq!(s.assignments.len(), 2);
     assert_eq!(s.plans.len(), 3);
-    let r = crate::academic_teachers::model::report(&s).unwrap();
+    let r = crate::academic_teachers::model::report(&s, crate::tenant_registry::region::JAKARTA).unwrap();
     let unassigned: Vec<(&str, &str)> = r
         .subject_warnings
         .iter()

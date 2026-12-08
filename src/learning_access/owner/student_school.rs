@@ -245,7 +245,11 @@ pub(super) async fn calendar(
     let data = crate::education_calendar::window::page(&s.graph, q)
         .await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
-    let (start, end) = crate::learning_access::timetable::reads::window_ms(&w.from, &w.to)
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant: &scope.tenant_id, school: &scope.school_id }
+        .read(&s.graph)
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    let (start, end) = crate::learning_access::timetable::reads::window_ms(&w.from, &w.to, zone)
         .map_err(|_| failure(StatusCode::BAD_REQUEST))?;
     let query=query(&format!("{STUDENT} WITH DISTINCT s,c AS sec {} AND m.starts_at<$end AND m.starts_at>=$earliest RETURN DISTINCT m.payload AS payload,s.studentId AS student,m.starts_at AS starts,m.id AS id ORDER BY starts,id LIMIT 201",crate::learning_access::timetable::reads::PUBLISHED)).param("principal",a.id.clone()).param("school",scope.school_id.clone()).param("tenant",scope.tenant_id.clone()).param("end",end as i64).param("earliest",start.saturating_sub(12*3_600_000) as i64);
     let class_meetings =

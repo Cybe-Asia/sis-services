@@ -16,7 +16,7 @@ pub const MAX_TEACHERS: usize = 300;
 /// Scheduled and planned periods closer than this are the same load (lessons rarely fill a
 /// whole number of periods exactly).
 pub const PERIOD_TOLERANCE: f64 = 0.25;
-const WIB_MS: i64 = 25_200_000;
+use crate::tenant_registry::region::{day_start_ms, local_at, Zone};
 
 pub struct Section {
     pub id: String,
@@ -84,19 +84,13 @@ pub fn school_week(anchor: NaiveDate) -> (NaiveDate, NaiveDate) {
     };
     (monday, monday + Duration::days(4))
 }
-/// Half-open epoch window in milliseconds from Monday 00:00 to Saturday 00:00 school time (WIB).
-pub fn window_ms(monday: NaiveDate) -> (i64, i64) {
-    let start = monday
-        .and_time(chrono::NaiveTime::MIN)
-        .and_utc()
-        .timestamp_millis()
-        - WIB_MS;
-    (start, start + 5 * 86_400_000)
+/// Half-open epoch window in milliseconds from Monday 00:00 to Saturday 00:00 in the school's zone.
+pub fn window_ms(monday: NaiveDate, zone: Zone) -> (i64, i64) {
+    (day_start_ms(zone, monday), day_start_ms(zone, monday + Duration::days(5)))
 }
-pub fn today_wib(now_ms: i64) -> NaiveDate {
-    chrono::DateTime::from_timestamp_millis(now_ms + WIB_MS)
-        .map(|t| t.date_naive())
-        .unwrap_or_default()
+/// The school's date at an instant.
+pub fn today(now_ms: i64, zone: Zone) -> NaiveDate {
+    local_at(zone, now_ms).date()
 }
 /// Year 10 and above use the senior period; anything without a number uses the junior one.
 pub fn period_minutes(year_group: &str) -> u64 {
@@ -164,7 +158,7 @@ pub struct ScheduledLesson {
     pub title: String,
     /// ISO weekday, Monday = 1.
     pub weekday: u32,
-    /// School time (WIB) "HH:MM".
+    /// School time "HH:MM" in the school's zone.
     pub start: String,
     pub end: String,
     pub room_id: String,
@@ -276,8 +270,8 @@ pub struct Report {
     pub lessons: usize,
 }
 
-fn clock(ms: u64) -> (u32, String) {
-    let t = chrono::DateTime::from_timestamp_millis(ms as i64 + WIB_MS).unwrap_or_default();
+fn clock(ms: u64, zone: Zone) -> (u32, String) {
+    let t = local_at(zone, ms as i64);
     (
         t.weekday().number_from_monday(),
         format!("{:02}:{:02}", t.hour(), t.minute()),
@@ -285,7 +279,7 @@ fn clock(ms: u64) -> (u32, String) {
 }
 
 /// `None` when more than `MAX_TEACHERS` people would be listed.
-pub fn report(s: &Snapshot) -> Option<Report> {
+pub fn report(s: &Snapshot, zone: Zone) -> Option<Report> {
     let sections: BTreeMap<&str, &Section> =
         s.sections.iter().map(|x| (x.id.as_str(), x)).collect();
     let class_ref = |id: &str| {
@@ -380,7 +374,7 @@ pub fn report(s: &Snapshot) -> Option<Report> {
             let mut schedule: Vec<ScheduledLesson> = mine
                 .iter()
                 .map(|l| {
-                    let (weekday, start) = clock(l.starts_at);
+                    let (weekday, start) = clock(l.starts_at, zone);
                     ScheduledLesson {
                         id: l.id.clone(),
                         section_id: l.section_id.clone(),
@@ -389,7 +383,7 @@ pub fn report(s: &Snapshot) -> Option<Report> {
                         title: l.title.clone(),
                         weekday,
                         start,
-                        end: clock(l.ends_at).1,
+                        end: clock(l.ends_at, zone).1,
                         room_id: l.room_id.clone(),
                         clash: clashing.contains(l.id.as_str()),
                     }

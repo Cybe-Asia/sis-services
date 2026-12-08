@@ -51,18 +51,19 @@ impl Meeting {
             && self.ends_at <= 4_102_444_800_000
             && self.ends_at - self.starts_at <= 12 * 3_600_000
     }
-    pub fn dates(&self) -> Option<(NaiveDate, NaiveDate)> {
-        let local = |ms| {
-            chrono::DateTime::from_timestamp_millis(ms as i64 + 25_200_000).map(|t| t.date_naive())
+    /// The first and last school dates the meeting touches, in the school's zone.
+    pub fn dates(&self, zone: crate::tenant_registry::region::Zone) -> Option<(NaiveDate, NaiveDate)> {
+        let local = |ms: u64| {
+            chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?).map(|t| t.with_timezone(&zone).date_naive())
         };
         Some((local(self.starts_at)?, local(self.ends_at.checked_sub(1)?)?))
     }
-    pub fn time_issues(&self, now: u64) -> Vec<&'static str> {
+    pub fn time_issues(&self, now: u64, zone: crate::tenant_registry::region::Zone) -> Vec<&'static str> {
         let mut issues = vec![];
         if self.starts_at <= now {
             issues.push("PAST_MEETING");
         }
-        match self.dates() {
+        match self.dates(zone) {
             Some((start, end)) => {
                 if start != end {
                     issues.push("CROSSES_SCHOOL_DAY");

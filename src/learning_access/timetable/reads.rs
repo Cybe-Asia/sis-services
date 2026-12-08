@@ -243,24 +243,20 @@ pub(crate) async fn published_in_window(
 ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
     collect_published(graph, q, Some((start, end))).await
 }
+/// Half-open epoch-ms window from local midnight of `from` to local midnight after `to`, in the school's zone.
 pub(crate) fn window_ms(
     from: &str,
     to: &str,
+    zone: crate::tenant_registry::region::Zone,
 ) -> Result<(u64, u64), Box<dyn std::error::Error + Send + Sync>> {
-    let start = chrono::NaiveDate::parse_from_str(from, "%Y-%m-%d")?
-        .and_hms_opt(0, 0, 0)
-        .ok_or("Invalid date")?
-        .and_utc()
-        .timestamp_millis()
-        - 25_200_000;
-    let end = chrono::NaiveDate::parse_from_str(to, "%Y-%m-%d")?
-        .succ_opt()
-        .ok_or("Invalid date")?
-        .and_hms_opt(0, 0, 0)
-        .ok_or("Invalid date")?
-        .and_utc()
-        .timestamp_millis()
-        - 25_200_000;
+    use crate::tenant_registry::region::day_start_ms;
+    let start = day_start_ms(zone, chrono::NaiveDate::parse_from_str(from, "%Y-%m-%d")?);
+    let end = day_start_ms(
+        zone,
+        chrono::NaiveDate::parse_from_str(to, "%Y-%m-%d")?
+            .succ_opt()
+            .ok_or("Invalid date")?,
+    );
     Ok((start.try_into()?, end.try_into()?))
 }
 async fn collect_published(
