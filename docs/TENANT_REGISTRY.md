@@ -123,6 +123,7 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
                   "googleSatisfiesMfa": false,// true only once the tenant's Workspace enforces 2-step verification
                   "mfaGraceUntil": null},     // optional ISO date; only relaxes MFA enrolment after a Google sign-in
   "defaultLocale": "en",                      // optional: "en" or "id"; null clears it, absent keeps it
+  "applyBrandToApps": true,                   // optional: paint the brand colours into Student, Teacher and Parent; absent keeps it
   "readAloudVoices": {"en": "en-ca-victoria", "id": null} // optional: read-aloud voice keys; null clears, absent keeps
 }
 ```
@@ -131,6 +132,11 @@ Creates the tenant (`expectedVersion: 0`, status `trial`) or replaces its fields
 read answers the default: `TENANT-001` `{"methods":["google"],"googleSatisfiesMfa":true}`, every other tenant
 `{"methods":["password"],"googleSatisfiesMfa":false}`. A change writes a `TenantRegistryAudit`
 `staff_sign_in.changed` entry with before, after and the `X-Platform-Actor`. SMS/WhatsApp is never a staff method.
+
+`applyBrandToApps` (batch 6, platform-only, read as `false` when never set): the Student, Teacher and Parent apps
+derive their design-system palette from `brand.primaryColor` only when it is `true`. TENANT-001 stays off, so IIEC's
+apps keep today's product look (its registry primary is the green of its emails and Admin preview); new tenants are
+switched on in the Console. It is not a `brand` field, so the Owner's profile PUT (which replaces `brand`) cannot reset it.
 
 `defaultLocale` is the UI language the web apps (Admin, Parent, Student, Teacher) show a user who has not saved a
 choice; the user's own choice always wins. Unset (`null`, as for `TENANT-001`) keeps each app's built-in default:
@@ -222,7 +228,7 @@ without teams and without schools whose own tenant it is (`tenantIds`, or `TENAN
 
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/profile`: the tenant as read below.
 - `PUT /api/v1/sis-service/admin/tenants/{tenantId}/profile`: `{"expectedVersion": 3, "name": "…", "brand": {…},
-  "readAloudVoices": {…}}` (brand and the optional `readAloudVoices` as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn` and `defaultLocale` are platform-only
+  "readAloudVoices": {…}}` (brand and the optional `readAloudVoices` as in the platform API). `status`, `plan`, `entitlements`, `hosts`, `staffEmailDomains`, `staffSignIn`, `defaultLocale` and `applyBrandToApps` are platform-only
   (they decide who can sign in, and how): naming them answers `400 INVALID_INPUT`. The GET returns them read-only. `409 VERSION_CONFLICT` (with `version`), `409 TENANT_NOT_ACTIVE` while the tenant is suspended or
   archived. Records `updated_by_staff_member_id` on the tenant.
 

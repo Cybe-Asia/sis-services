@@ -55,6 +55,7 @@ t.staff_sign_in_methods AS sign_in_methods, t.staff_sign_in_google_satisfies_mfa
 t.staff_sign_in_mfa_grace_until AS sign_in_grace, \
 coalesce(t.web_hosts, []) AS web_hosts, t.default_locale AS default_locale, \
 t.read_aloud_voice_en AS read_aloud_voice_en, t.read_aloud_voice_id AS read_aloud_voice_id, t.version AS version, hosts, domains, \
+coalesce(t.apply_brand_to_apps, false) AS apply_brand_to_apps, \
 collect(CASE WHEN s IS NULL THEN NULL ELSE {school_id:s.school_id, name:coalesce(s.school_name, s.name), \
 code:s.school_code, grade_from:s.grade_from, grade_to:s.grade_to, status:s.status} END) AS schools";
 
@@ -105,6 +106,7 @@ fn view(row: &Row) -> Result<Value, Failure> {
         "staffEmailDomains": row.get::<Vec<String>>("domains").map_err(unavailable)?,
         "staffSignIn": sign_in,
         "defaultLocale": text("default_locale")?,
+        "applyBrandToApps": row.get::<bool>("apply_brand_to_apps").map_err(unavailable)?,
         "readAloudVoices": voices,
         "readAloudVoiceIds": voice_ids,
         "webHosts": row.get::<Vec<String>>("web_hosts").map_err(unavailable)?.iter().filter_map(|p| web_host_json(p)).collect::<Vec<_>>(),
@@ -335,6 +337,7 @@ pub(super) async fn write_tenant(tx: &mut Txn, tenant: &str, input: &TenantInput
     }
     let write = query(&format!("MATCH (t:Tenant {{tenant_id:$tenant}}) \
         SET t.name=$name, t.plan=$plan, t.entitlements=$entitlements, {BRAND_SET}, \
+        t.apply_brand_to_apps=coalesce($apply_brand_to_apps, t.apply_brand_to_apps), \
         t.version=t.version+1, t.updated_at=datetime() \
         WITH t OPTIONAL MATCH (t)-[r:SERVES_HOST]->(old:TenantHost) WHERE NOT old.host IN $hosts DELETE r, old \
         WITH DISTINCT t UNWIND $hosts AS host MATCH (h:TenantHost {{host:host}}) MERGE (t)-[:SERVES_HOST]->(h)"));
@@ -343,6 +346,7 @@ pub(super) async fn write_tenant(tx: &mut Txn, tenant: &str, input: &TenantInput
         .param("name", input.name.clone())
         .param("plan", input.plan.clone())
         .param("entitlements", input.entitlements.clone())
+        .param("apply_brand_to_apps", input.apply_brand_to_apps)
         .param("hosts", input.hosts.clone());
     tx.run(write).await.map_err(unavailable)?;
     // Absent `webHosts` keeps the stored pairs; either way a pair whose host left `hosts` is dropped.

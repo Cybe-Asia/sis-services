@@ -179,6 +179,11 @@ pub struct TenantInput {
     /// object replaces both (a language left out or null = learning-api's own voice).
     #[serde(default, deserialize_with = "present")]
     pub read_aloud_voices: Option<Option<ReadAloudVoices>>,
+    /// Paint the brand colours into the Student, Teacher and Parent apps (batch 6). Platform-only: the Owner's
+    /// profile PUT replaces `brand` and must not reset it. Absent keeps the stored value; never set = false, so
+    /// TENANT-001 keeps the product look its apps have today.
+    #[serde(default)]
+    pub apply_brand_to_apps: Option<bool>,
 }
 
 /// `readAloudVoices`: a key of `read_aloud_voices::VOICES` per language, or null for the platform voice.
@@ -302,6 +307,7 @@ impl TenantInput {
             plan,
             entitlements: self.entitlements,
             brand: self.brand.validated()?,
+            apply_brand_to_apps: self.apply_brand_to_apps,
             staff_email_domains: domains,
             staff_sign_in: match self.staff_sign_in {
                 Some(sign_in) => Some(sign_in.validated()?),

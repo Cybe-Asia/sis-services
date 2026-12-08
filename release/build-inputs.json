@@ -191,16 +191,16 @@
     "src/student_push/tests.rs": "17ac6e5f597c4d3db0cda9d442f8aa3a6210018f8bef09a5d811a12d03b2ac93",
     "src/tenancy.rs": "6797e374219694cd1272c03386e9df7729ac5444980977bd53ad483d7a7d47ae",
     "src/tenancy/isolation_tests.rs": "cb043e4e6b9692ea4160aa867515d2b886d7f77f7e79f98979c6bad51ad34b6e",
-    "src/tenant_registry/database_tests.rs": "60275d34f1121eb5150047754ff1feb46aea71813178ccaa88c8f770bbd90f0f",
+    "src/tenant_registry/database_tests.rs": "b1840172134ddc1ff519e7a621cf413e6a77661495416f477916fbc02d624c2f",
     "src/tenant_registry/logo.rs": "3f3c99f0aa395e14977f93a2200a081f6133b3768e02e00341262ba914012c07",
     "src/tenant_registry/mod.rs": "d5b25638e081aee91171fae38e4e31a7931c87e5f821cf72a7016d4d6b1b9c16",
-    "src/tenant_registry/model.rs": "022e2a3e7909879383144edd106960b20aacb9709e6699dfae556fc885308692",
+    "src/tenant_registry/model.rs": "b6d9ccb6b880145fb7f25dfc8ecd3f68287d507ad6b55e3afda7d735d4b4d286",
     "src/tenant_registry/onboarding.rs": "279b30cb90d9f51190afcf4f8ad6ef23f462fa643e656a90cb0e602b5a70ee28",
-    "src/tenant_registry/repository.rs": "25c38f89426e8ffa2753b8b9161cf729050cf9984ebbbf9befc200eac354b64e",
+    "src/tenant_registry/read_aloud_voices.rs": "ef5a603142700a3b712d99f3be7f8ab9f9dffd74d435ec384f3b4ad265154b5d",
+    "src/tenant_registry/repository.rs": "5a4fd5c44ad36c682cbb30e79fe39d98342867d064c445c561032c828aab400c",
     "src/utils/jwt.rs": "dc06927ef716fa5b55eee353fbf309143a26c232501ae5fb0af7bed1c4f469a0",
     "src/utils/mod.rs": "63d7d1b476d50a5a95b26c61a69de6af35b3ef4adb3fee359ebf61d62afc3adc",
-    "src/utils/response.rs": "fc7482bd9cdb4baeebc7414e4c0f9eab9399f0d998a6f70f0b0e2280b4ba6af2",
-    "src/tenant_registry/read_aloud_voices.rs": "ef5a603142700a3b712d99f3be7f8ab9f9dffd74d435ec384f3b4ad265154b5d"
+    "src/utils/response.rs": "fc7482bd9cdb4baeebc7414e4c0f9eab9399f0d998a6f70f0b0e2280b4ba6af2"
   },
   "testedRuntimeFreeze": {
     "Cargo.lock": "0e912aecca4edad25752a70f20b022e9774b8fb5d66f776eabba3617e40be888",
