@@ -98,7 +98,7 @@
     "src/handlers/mod.rs": "9c772fe95d3c6480debf8649293243d90d26be7a1896c38723a84b7861eed976",
     "src/handlers/parent_request_handler.rs": "104f782dad9d2cb35feee02c140e1170a59016ef6b4fbe62a39502ef561293af",
     "src/handlers/sis_handler.rs": "0bb2a1290f744ffacf88edb72e70d7af53062cfbea5467e16430cc08b27b0836",
-    "src/learning_access.rs": "feaf84a90483fc443e96785e6b7bf28f07a3a3c6b88777a16dd40d95450aa320",
+    "src/learning_access.rs": "0337d833a5a642c90fac3ae5bfc56b0268708e1f496f559ad66f2a5dbbfbb8a5",
     "src/learning_access/class_meetings.rs": "17e25ffc8c65f415d839c6e8dc729fab14601f7aca6f684e71f08e5c4652e2c5",
     "src/learning_access/context.rs": "5ff5b7ae85f9b02d8d4820a6333a2cdcb6464cd4b3fabf958a126c6fb7d05fbb",
     "src/learning_access/database_tests.rs": "376fe12bd8cbecc0c89d864f13b425cbab4bb46357171f5bb4bc23883358d33f",
