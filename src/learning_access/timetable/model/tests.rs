@@ -63,6 +63,42 @@ fn school_day_and_future_use_jakarta_dates() {
     assert_eq!(m.time_issues(1, crate::tenant_registry::region::JAKARTA), vec!["NON_SCHOOL_DAY"]);
 }
 #[test]
+fn an_ontario_school_day_is_read_on_toronto_time() {
+    let toronto = crate::tenant_registry::region::zone("America/Toronto");
+    let at = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .timestamp_millis() as u64
+    };
+    // Friday 2030-01-11 13:25-14:40 EST: a school-day meeting in Toronto, Saturday 01:25 WIB in Jakarta.
+    let mut m = meeting();
+    m.starts_at = at("2030-01-11T13:25:00-05:00");
+    m.ends_at = at("2030-01-11T14:40:00-05:00");
+    assert!(m.time_issues(1, toronto).is_empty());
+    let friday = chrono::NaiveDate::from_ymd_opt(2030, 1, 11).unwrap();
+    assert_eq!(m.dates(toronto), Some((friday, friday)));
+    assert_eq!(
+        m.time_issues(1, crate::tenant_registry::region::JAKARTA),
+        vec!["NON_SCHOOL_DAY"]
+    );
+    // The Friday read window in Toronto holds it; the Friday window in Jakarta does not.
+    let (from, to) =
+        crate::learning_access::timetable::reads::window_ms("2030-01-11", "2030-01-11", toronto)
+            .unwrap();
+    assert!(from <= m.starts_at && m.starts_at < to);
+    let (from, to) = crate::learning_access::timetable::reads::window_ms(
+        "2030-01-11",
+        "2030-01-11",
+        crate::tenant_registry::region::JAKARTA,
+    )
+    .unwrap();
+    assert!(!(from <= m.starts_at && m.starts_at < to));
+    // Midnight on the school's own clock still ends the school day.
+    m.starts_at = at("2030-01-07T23:30:00-05:00");
+    m.ends_at = at("2030-01-08T00:30:00-05:00");
+    assert_eq!(m.time_issues(1, toronto), vec!["CROSSES_SCHOOL_DAY"]);
+}
+#[test]
 fn new_drafts_and_immutable_operation_ids_are_bounded() {
     let mut c = Change {
         meeting: meeting(),

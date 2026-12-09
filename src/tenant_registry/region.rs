@@ -51,6 +51,12 @@ pub fn local_at(z: Zone, ms: i64) -> chrono::NaiveDateTime {
     chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&z).naive_local()
 }
 
+/// Whether an epoch-ms instant falls on Monday to Friday on the school's clock.
+pub fn is_school_weekday(z: Zone, ms: i64) -> bool {
+    use chrono::Datelike;
+    local_at(z, ms).weekday().number_from_monday() <= 5
+}
+
 /// Epoch ms of a local wall time; a time skipped by a daylight-saving jump has none, a repeated one takes the first.
 pub fn local_ms(z: Zone, at: chrono::NaiveDateTime) -> Option<i64> {
     use chrono::TimeZone;
@@ -131,5 +137,36 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
         assert_eq!(day_start_ms(JAKARTA, day), 1_796_662_800_000);
         assert_eq!(zone("Mars/Olympus"), JAKARTA);
+    }
+
+    #[test]
+    fn school_weekday_is_read_on_the_school_clock_and_jakarta_matches_the_old_utc7_rule() {
+        let toronto = zone("America/Toronto");
+        let friday_afternoon = local_ms(
+            toronto,
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
+                .unwrap()
+                .and_hms_opt(13, 25, 0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            is_school_weekday(toronto, friday_afternoon),
+            "Friday 13:25 EST is a school day in Toronto"
+        );
+        assert!(
+            !is_school_weekday(JAKARTA, friday_afternoon),
+            "the same instant is Saturday 01:25 WIB"
+        );
+        // IIEC: identical to the fixed UTC+7 rule it replaces, hour by hour over two weeks.
+        let start = 1_796_662_800_000_i64;
+        for h in 0..24 * 14 {
+            let ms = start + h * 3_600_000;
+            assert_eq!(
+                is_school_weekday(JAKARTA, ms),
+                matches!(((ms + 25_200_000) / 86_400_000 + 3) % 7, 0..=4),
+                "hour {h}"
+            );
+        }
     }
 }

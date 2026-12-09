@@ -162,8 +162,18 @@ async fn update(
         || c.starts_at >= c.ends_at
         || c.ends_at - c.starts_at > 12 * 3600_000
         || c.starts_at > 4_102_444_800_000
-        || !matches!(((c.starts_at + 25_200_000) / 86_400_000 + 3) % 7, 0..=4)
     {
+        return Err(failure(StatusCode::BAD_REQUEST));
+    }
+    // A school day on the school's own clock (Braemar: Toronto), not a fixed UTC+7.
+    let zone = crate::tenant_registry::region::ZoneOf::School {
+        tenant: &s.tenant_id,
+        school: &s.school_id,
+    }
+    .read(&state.graph)
+    .await
+    .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    if !crate::tenant_registry::region::is_school_weekday(zone, c.starts_at as i64) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
     let (actor, role) =
@@ -344,7 +354,10 @@ mod owner_tests {
             http_client: reqwest::Client::new(),
         };
         let mut starts = chrono::Utc::now().timestamp_millis() as u64 + 48 * 3600_000;
-        while ((starts + 25_200_000) / 86_400_000 + 3) % 7 > 4 {
+        while !crate::tenant_registry::region::is_school_weekday(
+            crate::tenant_registry::region::JAKARTA,
+            starts as i64,
+        ) {
             starts += 86_400_000;
         }
         let change =
