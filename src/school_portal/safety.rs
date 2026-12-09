@@ -14,6 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+use crate::tenant_registry::region::{Zone, ZoneOf};
 use neo4rs::{query, Graph, Query as GraphQuery, Row};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -91,7 +92,8 @@ fn default_true() -> bool {
     true
 }
 impl NewReport {
-    fn valid(&self) -> bool {
+    /// `today` is the reporter's school day.
+    fn valid(&self, today: chrono::NaiveDate) -> bool {
         let photo_ok = self.photo.as_deref().is_none_or(|p| {
             p.len() <= PHOTO_MAX
                 && p.strip_prefix(PHOTO_PREFIX).is_some_and(|b| {
@@ -101,9 +103,9 @@ impl NewReport {
         identifier(&self.id)
             && self.student_id.as_deref().is_none_or(identifier)
             && ["self", "witness"].contains(&self.about.as_str())
-            && model::date(&self.happened_on)
+            && model::date_on(&self.happened_on, today)
             // A report is about something that already happened; ISO dates compare as text.
-            && self.happened_on <= model::school_today().to_string()
+            && self.happened_on <= today.to_string()
             && self.happened_at.as_deref().is_none_or(|t| {
                 chrono::NaiveTime::parse_from_str(t, "%H:%M").is_ok_and(|p| p.format("%H:%M").to_string() == t)
             })
@@ -146,8 +148,9 @@ fn staff_list_query(m: &auth::Teacher) -> GraphQuery {
     let body = format!("MATCH(r:SafetyReport {{section_id:sec.section_id,school_id:sec.school_id,tenant_id:sec.tenant_id}}) OPTIONAL MATCH(r)-[:FOR_STUDENT]->(s:Student) RETURN DISTINCT r.created_at AS at,{REPORT} ORDER BY at DESC LIMIT 200");
     repository::teacher_query(m, &body, None, false, true)
 }
+/// Also returns the school's zone columns (`ZoneOf::from_row`), for the alert's local time.
 fn ingest_query(e: &CameraEvent) -> GraphQuery {
-    query("MATCH(:School {school_id:$school,tenant_id:$tenant}) MERGE(e:SafetyEvent {id:$id}) ON CREATE SET e.fresh=true,e.school_id=$school,e.tenant_id=$tenant,e.type=$type,e.camera=$camera,e.zone=$zone,e.count=$count,e.started_at=$started,e.ended_at=$ended,e.media_id=$media,e.created_at=datetime() ON MATCH SET e.fresh=false,e.ended_at=coalesce($ended,e.ended_at) WITH e OPTIONAL MATCH(ro:SafetyRoster {school_id:$school,tenant_id:$tenant}) RETURN e.fresh AS fresh,coalesce(ro.phones,[]) AS phones LIMIT 1")
+    query("MATCH(sch:School {school_id:$school,tenant_id:$tenant}) MERGE(e:SafetyEvent {id:$id}) ON CREATE SET e.fresh=true,e.school_id=$school,e.tenant_id=$tenant,e.type=$type,e.camera=$camera,e.zone=$zone,e.count=$count,e.started_at=$started,e.ended_at=$ended,e.media_id=$media,e.created_at=datetime() ON MATCH SET e.fresh=false,e.ended_at=coalesce($ended,e.ended_at) WITH e,sch OPTIONAL MATCH(ro:SafetyRoster {school_id:$school,tenant_id:$tenant}) OPTIONAL MATCH(t:Tenant {tenant_id:$tenant}) RETURN e.fresh AS fresh,coalesce(ro.phones,[]) AS phones,sch.time_zone AS own,t.region AS region LIMIT 1")
         .param("id", e.id.as_str()).param("school", e.school_id.as_str()).param("tenant", e.tenant_id.as_str())
         .param("type", e.kind.as_str()).param("camera", e.camera.trim()).param("zone", e.zone.trim()).param("count", e.count)
         .param("started", e.started_at.as_str()).param("ended", e.ended_at.clone()).param("media", e.media_id.clone())
@@ -164,11 +167,15 @@ pub(super) async fn student_create(
     input: Result<Json<NewReport>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
     let v = body(input)?;
-    if !v.valid() || v.student_id.is_some() {
+    let actor = student_identity::actor(&s.config, &h).await?;
+    if !v.valid(today(&s, ZoneOf::StudentAccount(&actor)).await?) || v.student_id.is_some() {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
-    let actor = student_identity::actor(&s.config, &h).await?;
     created(&s, student_create_query(&v, &actor)).await
+}
+/// Today on the reporter's school clock (WIB for IIEC, Toronto time for Braemar).
+async fn today(s: &AppState, of: ZoneOf<'_>) -> Result<chrono::NaiveDate, Failure> {
+    of.read(&s.graph).await.map(model::school_today).map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))
 }
 async fn created(s: &AppState, q: GraphQuery) -> Result<Json<Value>, Failure> {
     let rows = reports(&s.graph, q).await.map_err(unavailable)?;
@@ -236,10 +243,13 @@ pub(super) async fn parent_create(
     input: Result<Json<NewReport>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
     let v = body(input)?;
-    let Some(student) = v.student_id.clone().filter(|_| v.valid()) else {
+    let Some(student) = v.student_id.clone().filter(|id| identifier(id)) else {
         return Err(failure(StatusCode::BAD_REQUEST));
     };
     let sub = auth::parent(&s.config, &h)?;
+    if !v.valid(today(&s, ZoneOf::Student(&student)).await?) {
+        return Err(failure(StatusCode::BAD_REQUEST));
+    }
     created(&s, parent_create_query(&v, &sub, &student)).await
 }
 
@@ -390,15 +400,16 @@ impl CameraEvent {
             _ => "Kejadian kamera",
         }
     }
-    /// Place, count and time only: never a person (spec §4.4).
-    fn message(&self, link: Option<&str>) -> String {
+    /// Place, count and time only: never a person (spec §4.4). The time is the school's, with its zone
+    /// abbreviation (WIB, EST).
+    fn message(&self, link: Option<&str>, zone: Zone) -> String {
         let at = chrono::DateTime::parse_from_rfc3339(&self.started_at)
-            .map(|t| (t + chrono::Duration::hours(7)).format("%H:%M").to_string())
+            .map(|t| t.with_timezone(&zone).format("%H:%M %Z").to_string())
             .unwrap_or_default();
         let place = if self.zone.is_empty() { self.camera.clone() } else { format!("{} ({})", self.zone, self.camera) };
         let people = if self.count > 0 { format!(", {} orang", self.count) } else { String::new() };
         let link = link.map(|l| format!(" Lihat: {l}")).unwrap_or_default();
-        format!("{} di {place}{people}, {at} WIB.{link}", self.label())
+        format!("{} di {place}{people}, {at}.{link}", self.label())
     }
 }
 fn internal(config: &crate::config::config::AppConfig, h: &HeaderMap) -> Result<(), Failure> {
@@ -420,21 +431,22 @@ pub(super) async fn ingest(
     };
     let fresh: bool = r.get("fresh").unwrap_or(false);
     let phones: Vec<String> = r.get("phones").unwrap_or_default();
+    let zone = ZoneOf::from_row(Some(r));
     let mut alerted = 0;
     if fresh && ALERTED.contains(&e.kind.as_str()) {
-        alerted = alert(&s, &e, &phones).await;
+        alerted = alert(&s, &e, &phones, zone).await;
     }
     Ok(envelope(json!({"stored": true, "new": fresh, "alerted": alerted})))
 }
 /// Pages the roster through notification-services; a failed send never fails the ingest.
 // shortcut: the per-recipient cap of spec §4.4 is left to the on-site cooldowns; add it here if the
 // box misbehaves.
-async fn alert(s: &AppState, e: &CameraEvent, phones: &[String]) -> usize {
+async fn alert(s: &AppState, e: &CameraEvent, phones: &[String], zone: Zone) -> usize {
     let (Some(origin), Some(token)) = (s.config.notification_service_url.as_deref(), s.config.notification_internal_token.as_deref()) else {
         tracing::warn!("safety alert {} not sent: notification-services is not configured", e.id);
         return 0;
     };
-    let text = e.message(s.config.safety_alert_link.as_deref());
+    let text = e.message(s.config.safety_alert_link.as_deref(), zone);
     let mut sent = 0;
     for phone in phones.iter().filter(|p| p.len() >= 8 && p.bytes().all(|b| b.is_ascii_digit())) {
         let payload = json!({"idempotencyKey": format!("safety-{}-{phone}", e.id), "tenantId": e.tenant_id, "schoolId": e.school_id, "to": phone, "body": text});
@@ -465,13 +477,15 @@ pub(super) async fn events(
     let (Some(school), Some(tenant)) = (m.school_ids.first(), m.tenant_ids.first()) else {
         return Err(failure(StatusCode::BAD_REQUEST));
     };
-    let date = day.date.unwrap_or_else(|| model::school_today().to_string());
-    if !model::date(&date) {
+    let zone = ZoneOf::School { tenant, school }.read(&s.graph).await.map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    let today = model::school_today(zone);
+    let date = day.date.unwrap_or_else(|| today.to_string());
+    if !model::date_on(&date, today) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
-    // started_at is UTC RFC 3339; the day is matched in WIB.
-    let q = query("MATCH(e:SafetyEvent {school_id:$school,tenant_id:$tenant}) WHERE toString(date(datetime(e.started_at)+duration('PT7H')))=$date RETURN e.id AS id,e.type AS type,e.camera AS camera,coalesce(e.zone,'') AS zone,coalesce(e.count,0) AS count,e.started_at AS startedAt,e.ended_at AS endedAt,e.media_id AS mediaId,e.rating AS rating ORDER BY e.started_at DESC LIMIT 200")
-        .param("school", school.clone()).param("tenant", tenant.clone()).param("date", date);
+    // started_at is UTC RFC 3339; the day is matched on the school's clock.
+    let q = query("MATCH(e:SafetyEvent {school_id:$school,tenant_id:$tenant}) WHERE toString(date(datetime({datetime:datetime(e.started_at),timezone:$zone})))=$date RETURN e.id AS id,e.type AS type,e.camera AS camera,coalesce(e.zone,'') AS zone,coalesce(e.count,0) AS count,e.started_at AS startedAt,e.ended_at AS endedAt,e.media_id AS mediaId,e.rating AS rating ORDER BY e.started_at DESC LIMIT 200")
+        .param("school", school.clone()).param("tenant", tenant.clone()).param("date", date).param("zone", zone.name());
     let mut rows = s.graph.execute(q).await.map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
     let mut out = vec![];
     while let Some(r) = rows.next().await.map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))? {
@@ -554,21 +568,25 @@ pub(super) async fn roster(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tenant_registry::region::{local_at, zone, JAKARTA};
+    fn today() -> chrono::NaiveDate {
+        model::school_today(JAKARTA)
+    }
     fn report() -> NewReport {
-        NewReport { id: "r-1".into(), student_id: None, about: "self".into(), happened_on: model::school_today().to_string(), happened_at: Some("09:40".into()), place: "corridor".into(), people: String::new(), text: "Didorong di koridor".into(), hide_name: true, photo: None }
+        NewReport { id: "r-1".into(), student_id: None, about: "self".into(), happened_on: today().to_string(), happened_at: Some("09:40".into()), place: "corridor".into(), people: String::new(), text: "Didorong di koridor".into(), hide_name: true, photo: None }
     }
     #[test]
     fn report_validation() {
-        assert!(report().valid());
-        assert!(!NewReport { text: " ".into(), ..report() }.valid());
-        assert!(!NewReport { place: "roof".into(), ..report() }.valid());
-        assert!(!NewReport { happened_at: Some("9:40".into()), ..report() }.valid());
-        let tomorrow = model::school_today().succ_opt().unwrap().to_string();
-        assert!(!NewReport { happened_on: tomorrow, ..report() }.valid());
-        assert!(!NewReport { id: "r 1".into(), ..report() }.valid());
-        assert!(NewReport { photo: Some(format!("{PHOTO_PREFIX}/9j/4AAQ")), ..report() }.valid());
-        assert!(!NewReport { photo: Some("data:image/png;base64,iVBOR".into()), ..report() }.valid());
-        assert!(!NewReport { photo: Some(format!("{PHOTO_PREFIX}{}", "A".repeat(PHOTO_MAX))), ..report() }.valid());
+        assert!(report().valid(today()));
+        assert!(!NewReport { text: " ".into(), ..report() }.valid(today()));
+        assert!(!NewReport { place: "roof".into(), ..report() }.valid(today()));
+        assert!(!NewReport { happened_at: Some("9:40".into()), ..report() }.valid(today()));
+        let tomorrow = today().succ_opt().unwrap().to_string();
+        assert!(!NewReport { happened_on: tomorrow, ..report() }.valid(today()));
+        assert!(!NewReport { id: "r 1".into(), ..report() }.valid(today()));
+        assert!(NewReport { photo: Some(format!("{PHOTO_PREFIX}/9j/4AAQ")), ..report() }.valid(today()));
+        assert!(!NewReport { photo: Some("data:image/png;base64,iVBOR".into()), ..report() }.valid(today()));
+        assert!(!NewReport { photo: Some(format!("{PHOTO_PREFIX}{}", "A".repeat(PHOTO_MAX))), ..report() }.valid(today()));
     }
     #[test]
     fn update_validation() {
@@ -582,10 +600,24 @@ mod tests {
     }
     #[test]
     fn camera_event_message_names_no_person() {
-        let e = CameraEvent { id: "evt-1".into(), school_id: "s".into(), tenant_id: "t".into(), kind: "crowd".into(), camera: "DOME-04".into(), zone: "Koridor lantai 2".into(), count: 9, started_at: "2026-11-05T02:42:00Z".into(), ended_at: None, media_id: None };
+        let event = |at: &str| CameraEvent { id: "evt-1".into(), school_id: "s".into(), tenant_id: "t".into(), kind: "crowd".into(), camera: "DOME-04".into(), zone: "Koridor lantai 2".into(), count: 9, started_at: at.into(), ended_at: None, media_id: None };
+        let e = event("2026-11-05T02:42:00Z");
         assert!(e.valid());
-        assert_eq!(e.message(Some("https://x/safety")), "Keramaian di Koridor lantai 2 (DOME-04), 9 orang, 09:42 WIB. Lihat: https://x/safety");
+        assert_eq!(e.message(Some("https://x/safety"), JAKARTA), "Keramaian di Koridor lantai 2 (DOME-04), 9 orang, 09:42 WIB. Lihat: https://x/safety");
         assert!(!CameraEvent { started_at: "yesterday".into(), ..e }.valid());
+        let toronto = event("2030-01-12T01:00:00Z");
+        assert_eq!(toronto.message(None, zone("America/Toronto")), "Keramaian di Koridor lantai 2 (DOME-04), 9 orang, 20:00 EST.");
+        assert_eq!(toronto.message(None, JAKARTA), "Keramaian di Koridor lantai 2 (DOME-04), 9 orang, 08:00 WIB.");
+    }
+    #[test]
+    fn report_day_is_the_reporters_school_day() {
+        // 20:00 EST on 2030-01-11 is already 08:00 WIB on the 12th: the 12th has not happened yet in Toronto.
+        let at = 1_894_410_000_000;
+        let (toronto, jakarta) = (local_at(zone("America/Toronto"), at).date(), local_at(JAKARTA, at).date());
+        let on = |day: chrono::NaiveDate| NewReport { happened_on: day.to_string(), ..report() };
+        assert!(on(jakarta).valid(jakarta));
+        assert!(!on(jakarta).valid(toronto));
+        assert!(on(toronto).valid(toronto));
     }
     #[tokio::test]
     #[ignore = "requires disposable SAFETY_TEST_BOLT graph"]

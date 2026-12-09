@@ -143,7 +143,7 @@ mod tests {
                 summary: "\u{1}".repeat(4000),
                 state: "completed".into(),
             };
-            assert!(record.valid());
+            assert!(record.valid(crate::school_portal::model::school_today(crate::tenant_registry::region::JAKARTA)));
             graph.run(query("MATCH(c:Section {section_id:$key}) CREATE(:SchoolPublishedRecord {id:$id,kind:'project',student_id:$key,payload:$payload,created_at:datetime(),test_key:$key})-[:FOR_SECTION]->(c)").param("key",key.clone()).param("id",record.id().to_string()).param("payload",serde_json::to_string(&record).unwrap())).await.unwrap();
         }
         let token = jsonwebtoken::encode(

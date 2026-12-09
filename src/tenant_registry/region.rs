@@ -76,6 +76,8 @@ pub enum ZoneOf<'a> {
     Section(&'a str),
     /// A student's active enrolment.
     Student(&'a str),
+    /// A signed-in Student account (User id), by its active Learning binding.
+    StudentAccount(&'a str),
 }
 
 impl ZoneOf<'_> {
@@ -93,6 +95,11 @@ impl ZoneOf<'_> {
             ZoneOf::Student(id) => neo4rs::query(&format!(
                 "MATCH (:Student {{studentId:$id}})-[:ENROLLED_AS]->(e:EnrolledStudent {{status:'active'}}) \
                  WITH e.school_id AS school, e.tenant_id AS tenant LIMIT 1{TAIL}"
+            ))
+            .param("id", *id),
+            ZoneOf::StudentAccount(id) => neo4rs::query(&format!(
+                "MATCH (b:LearningStudentBinding {{user_id:$id,status:'ACTIVE'}}) \
+                 WITH b.school_id AS school, b.tenant_id AS tenant LIMIT 1{TAIL}"
             ))
             .param("id", *id),
         }

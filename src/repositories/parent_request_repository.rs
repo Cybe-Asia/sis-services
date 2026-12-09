@@ -99,7 +99,7 @@ mod tests {
             idempotency_key: uuid::Uuid::new_v4().to_string(),
             student_id: mark.clone(),
             kind: RequestKind::Appointment,
-            date: crate::school_portal::model::school_today().to_string(),
+            date: crate::school_portal::model::school_today(crate::tenant_registry::region::JAKARTA).to_string(),
             time: Some("10:00".into()),
             teacher_email: Some("legacy@example.test".into()),
             reason: None,

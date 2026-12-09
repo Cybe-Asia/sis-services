@@ -461,7 +461,7 @@ pub async fn assignments(graph: &Graph, reader: &Reader, f: &Filter) -> Result<V
                 .as_deref()
                 .is_none_or(|x| scope.subject.as_deref() == Some(x))
     };
-    let today = super::model::today();
+    let today = v.facts.today();
     let mut rows = vec![];
     for a in &explicit {
         if !wanted(&a.staff_member_id, Some(&a.template_code), &a.scope) {

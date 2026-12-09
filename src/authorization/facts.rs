@@ -119,8 +119,12 @@ pub async fn load(
             .param("staff", staff.to_vec())
             .param("sections", sections.to_vec())
     };
+    // Assignment dates are read on the tenant's clock (its region's zone; WIB for IIEC, Toronto for Braemar).
+    let zone = crate::tenant_registry::region::ZoneOf::School { tenant, school: "" };
+    let zone = crate::tenant_registry::region::ZoneOf::from_row(db.one(zone.query()).await?);
     let mut facts = Facts {
         tenant: tenant.into(),
+        today: Some(crate::tenant_registry::region::local_now(zone).date()),
         ..Facts::default()
     };
     for r in db.rows(scoped(STAFF), 3000).await? {

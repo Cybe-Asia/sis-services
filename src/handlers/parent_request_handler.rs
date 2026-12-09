@@ -70,7 +70,12 @@ pub async fn create(
     Json(input): Json<ParentRequestInput>,
 ) -> Result<Json<ApiResponse<ParentRequest>>, Error> {
     let sub = subject(&state.config, &headers)?;
-    if !input.valid() {
+    // "Today" is the child's school day: a Toronto parent's evening is already tomorrow in Jakarta.
+    let zone = crate::tenant_registry::region::ZoneOf::Student(&input.student_id)
+        .read(&state.graph)
+        .await
+        .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE))?;
+    if !input.valid(crate::tenant_registry::region::local_now(zone).date()) {
         return Err(error(StatusCode::BAD_REQUEST));
     }
     match repo::create(&state.graph, &sub, &input).await {

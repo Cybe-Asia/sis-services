@@ -1,5 +1,6 @@
 use super::{auth::Teacher, model::*, repository as repo};
 use neo4rs::{query, Graph};
+use crate::tenant_registry::region::JAKARTA;
 #[tokio::test]
 #[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
 async fn teacher_parent_school_journey_and_scope() {
@@ -36,13 +37,13 @@ async fn teacher_parent_school_journey_and_scope() {
         repo::context(&g, &other).await.unwrap()["classes"][0]["homeroom"],
         false
     );
-    let classroom = repo::classroom(&g, &teacher, "class", &school_today().to_string())
+    let classroom = repo::classroom(&g, &teacher, "class", &school_today(JAKARTA).to_string())
         .await.unwrap().unwrap();
     assert_eq!(classroom["requests"][0]["reason"], "sick");
-    assert!(repo::classroom(&g, &other, "class", &school_today().to_string())
+    assert!(repo::classroom(&g, &other, "class", &school_today(JAKARTA).to_string())
         .await.unwrap().unwrap()["requests"].as_array().unwrap().is_empty());
     let mut call = RollCall {
-        date: school_today().to_string(),
+        date: school_today(JAKARTA).to_string(),
         entries: vec![AttendanceInput {
             student_id: "child".into(),
             status: "present".into(),
@@ -76,7 +77,7 @@ async fn teacher_parent_school_journey_and_scope() {
         PublishedRecord::Event {
             id: "event".into(),
             title: "Parent meeting".into(),
-            date: school_today().to_string(),
+            date: school_today(JAKARTA).to_string(),
             start: Some("10:00".into()),
             end: Some("11:00".into()),
             location: "School".into(),
@@ -109,7 +110,7 @@ async fn teacher_parent_school_journey_and_scope() {
         },
     ];
     for r in &records {
-        assert!(r.valid());
+        assert!(r.valid(school_today(JAKARTA)));
         assert!(repo::publish(&g, &teacher, "class", r).await.unwrap());
         assert!(repo::publish(&g, &teacher, "class", r).await.unwrap());
     }
@@ -238,7 +239,7 @@ async fn teacher_parent_school_journey_and_scope() {
         note: "Bring a hat.".into(),
         priority: "important".into(),
         approval: true,
-        due_date: Some(school_today().to_string()),
+        due_date: Some(school_today(JAKARTA).to_string()),
         due_time: Some("17:00".into()),
     };
     let uniform = PublishedRecord::Announcement {
@@ -251,7 +252,7 @@ async fn teacher_parent_school_journey_and_scope() {
         due_date: None,
         due_time: None,
     };
-    assert!(trip.valid() && uniform.valid());
+    assert!(trip.valid(school_today(JAKARTA)) && uniform.valid(school_today(JAKARTA)));
     assert!(!repo::publish(&g, &other, "class", &trip).await.unwrap());
     for record in [&trip, &uniform] {
         assert!(repo::publish(&g, &teacher, "class", record).await.unwrap());
@@ -299,7 +300,7 @@ async fn teacher_parent_school_journey_and_scope() {
         .as_array()
         .unwrap()
         .is_empty());
-    let board = repo::classroom(&g, &teacher, "class", &school_today().to_string())
+    let board = repo::classroom(&g, &teacher, "class", &school_today(JAKARTA).to_string())
         .await
         .unwrap()
         .unwrap();
@@ -314,7 +315,7 @@ async fn teacher_parent_school_journey_and_scope() {
     assert_eq!(board["announcementReplies"][0]["approved"], 1);
     assert_eq!(board["announcementReplies"][0]["rejected"], 0);
     // A subject Teacher sees the board but not who answered.
-    let subject = repo::classroom(&g, &other, "class", &school_today().to_string())
+    let subject = repo::classroom(&g, &other, "class", &school_today(JAKARTA).to_string())
         .await
         .unwrap()
         .unwrap();
@@ -371,7 +372,7 @@ async fn teacher_parent_school_journey_and_scope() {
             top_performer: true,
         }),
     };
-    assert!(detailed.valid());
+    assert!(detailed.valid(school_today(JAKARTA)));
     assert!(repo::publish(&g, &teacher, "class", &detailed)
         .await
         .unwrap());

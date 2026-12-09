@@ -52,7 +52,14 @@ pub async fn hostable(
     graph: &Graph,
     member: &crate::school_portal::auth::Teacher,
 ) -> Result<Value, Error> {
-    let from = crate::school_portal::model::school_today()
+    // shortcut: the first school's clock (an Owner selects exactly one); read per school if one teacher spans zones.
+    let zone = crate::tenant_registry::region::ZoneOf::School {
+        tenant: member.tenant_ids.first().map_or("", String::as_str),
+        school: member.school_ids.first().map_or("", String::as_str),
+    }
+    .read(graph)
+    .await?;
+    let from = crate::school_portal::model::school_today(zone)
         .pred_opt()
         .ok_or("date out of range")?
         .to_string();

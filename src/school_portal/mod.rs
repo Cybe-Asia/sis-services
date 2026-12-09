@@ -28,6 +28,14 @@ fn failure(status: StatusCode) -> Failure {
         ),
     )
 }
+/// Today on the clock of the class's school (WIB for IIEC, Toronto time for Braemar).
+async fn class_today(s: &AppState, section: &str) -> Result<chrono::NaiveDate, Failure> {
+    crate::tenant_registry::region::ZoneOf::Section(section)
+        .read(&s.graph)
+        .await
+        .map(model::school_today)
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))
+}
 fn envelope(data: Value) -> Json<Value> {
     Json(json!({"responseCode":200,"data":data}))
 }
@@ -128,8 +136,12 @@ async fn classroom(
         tenant_id: q.tenant_id,
     };
     let m = auth::teacher(&s.config, &h).await?.select(&scope)?;
-    let date = q.date.unwrap_or_else(|| model::school_today().to_string());
-    if !model::identifier(&section) || !model::date(&date) {
+    if !model::identifier(&section) {
+        return Err(failure(StatusCode::BAD_REQUEST));
+    }
+    let today = class_today(&s, &section).await?;
+    let date = q.date.unwrap_or_else(|| today.to_string());
+    if !model::date_on(&date, today) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
     match repository::classroom(&s.graph, &m, &section, &date).await {
@@ -147,7 +159,7 @@ async fn attendance(
 ) -> Result<Json<Value>, Failure> {
     let m = auth::teacher(&s.config, &h).await?.select(&scope)?;
     let Json(v) = input.map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    if !model::identifier(&section) || !v.valid() {
+    if !model::identifier(&section) || !v.valid(class_today(&s, &section).await?) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
     saved(repository::attendance_live(&s.graph, &m, &section, &v, &s.config, &h).await)
@@ -161,7 +173,7 @@ async fn publish(
 ) -> Result<Json<Value>, Failure> {
     let m = auth::teacher(&s.config, &h).await?.select(&scope)?;
     let Json(v) = input.map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    if !model::identifier(&section) || !v.valid() {
+    if !model::identifier(&section) || !v.valid(class_today(&s, &section).await?) {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
     saved(repository::publish_live(&s.graph, &m, &section, &v, &s.config, &h).await)

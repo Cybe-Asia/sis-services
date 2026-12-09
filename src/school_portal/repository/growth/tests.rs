@@ -50,7 +50,7 @@ async fn heavy_growth_is_child_bound_latest_and_does_not_expand_home() {
         student_id: key.clone(),
         report: report.clone(),
     };
-    assert!(record.valid());
+    assert!(record.valid(crate::school_portal::model::school_today(crate::tenant_registry::region::JAKARTA)));
     assert!(!repo::publish(
         &graph,
         &Teacher {
@@ -105,7 +105,7 @@ async fn heavy_growth_is_child_bound_latest_and_does_not_expand_home() {
             student_id: key.clone(),
             report: heavy.clone(),
         };
-        assert!(publication.valid());
+        assert!(publication.valid(crate::school_portal::model::school_today(crate::tenant_registry::region::JAKARTA)));
         assert!(repo::publish(&graph, &teacher, &key, &publication)
             .await
             .unwrap());

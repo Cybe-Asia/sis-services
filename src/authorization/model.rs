@@ -513,9 +513,9 @@ impl Staff {
 pub fn parse_date(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
-/// Today at the schools (UTC+7).
+/// Today in Jakarta: only for facts built without their tenant's clock (`facts::load` sets it).
 pub fn today() -> NaiveDate {
-    (chrono::Utc::now() + chrono::Duration::hours(7)).date_naive()
+    crate::tenant_registry::region::local_now(crate::tenant_registry::region::JAKARTA).date()
 }
 /// The first and last day of an academic year written `YYYY/YYYY` (or `YYYY-YYYY`) with
 /// consecutive years: 1 July to 30 June. Other spellings name no span.

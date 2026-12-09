@@ -1,4 +1,5 @@
-use chrono::{Days, NaiveDate, Utc};
+use crate::tenant_registry::region::{local_now, Zone};
+use chrono::{Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 pub mod extracurricular;
 pub mod growth;
@@ -14,12 +15,19 @@ pub fn identifier(value: &str) -> bool {
 fn text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
 }
-pub fn school_today() -> NaiveDate {
-    (Utc::now() + chrono::Duration::hours(7)).date_naive()
+/// Today on the school's clock (WIB for IIEC, Toronto time for Braemar).
+pub fn school_today(zone: Zone) -> NaiveDate {
+    local_now(zone).date()
 }
+/// A real `YYYY-MM-DD` within a year either side of Jakarta's today.
+// shortcut: a sanity bound for calendars and clubs, where a day of zone difference changes nothing;
+// school-day rules use `date_on` with the school's own today.
 pub fn date(value: &str) -> bool {
+    date_on(value, school_today(crate::tenant_registry::region::JAKARTA))
+}
+/// A real `YYYY-MM-DD` within a year either side of the school's `today`.
+pub fn date_on(value: &str, today: NaiveDate) -> bool {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok_and(|d| {
-        let today = school_today();
         d.to_string() == value
             && today
                 .checked_sub_days(Days::new(365))
@@ -51,9 +59,9 @@ pub struct RollCall {
     pub entries: Vec<AttendanceInput>,
 }
 impl RollCall {
-    pub fn valid(&self) -> bool {
-        date(&self.date)
-            && self.date <= school_today().to_string()
+    pub fn valid(&self, today: NaiveDate) -> bool {
+        date_on(&self.date, today)
+            && self.date <= today.to_string()
             && !self.entries.is_empty()
             && self.entries.len() <= 200
             && self.entries.iter().all(|e| {
@@ -166,7 +174,7 @@ impl PublishedRecord {
             Self::Announcement { .. } => "announcement",
         }
     }
-    pub fn valid(&self) -> bool {
+    pub fn valid(&self, today: NaiveDate) -> bool {
         if !identifier(self.id()) || self.student().is_some_and(|v| !identifier(v)) {
             return false;
         }
@@ -182,7 +190,7 @@ impl PublishedRecord {
                 ..
             } => {
                 text(title, 256)
-                    && date(d)
+                    && date_on(d, today)
                     && time(start)
                     && time(end)
                     && !(start.is_some() && end.is_some() && start > end)
@@ -246,7 +254,7 @@ impl PublishedRecord {
                     && note.len() <= 2000
                     && ["important", "general"].contains(&priority.as_str())
                     && (!approval || priority == "important")
-                    && due_date.as_ref().is_none_or(|d| date(d))
+                    && due_date.as_ref().is_none_or(|d| date_on(d, today))
                     && time(due_time)
                     && !(due_time.is_some() && due_date.is_none())
             }
@@ -491,6 +499,31 @@ impl Rsvp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tenant_registry::region::{local_at, zone, JAKARTA};
+    fn today() -> NaiveDate {
+        school_today(JAKARTA)
+    }
+    #[test]
+    fn roll_call_day_is_the_schools_own_day() {
+        // 2030-01-12 01:00 UTC: 20:00 EST on the 11th in Toronto, 08:00 WIB on the 12th in Jakarta.
+        let at = 1_894_410_000_000;
+        let (toronto, jakarta) = (local_at(zone("America/Toronto"), at).date(), local_at(JAKARTA, at).date());
+        assert_eq!((toronto.to_string(), jakarta.to_string()), ("2030-01-11".into(), "2030-01-12".into()));
+        let call = |day: NaiveDate| RollCall {
+            date: day.to_string(),
+            entries: vec![AttendanceInput {
+                student_id: "child-1".into(),
+                status: "present".into(),
+                arrived_at: None,
+                dismissed_at: None,
+                note: String::new(),
+            }],
+        };
+        // Jakarta's 12th is already today there, but still tomorrow for a Toronto class.
+        assert!(call(jakarta).valid(jakarta));
+        assert!(!call(jakarta).valid(toronto));
+        assert!(call(toronto).valid(toronto));
+    }
     #[test]
     fn student_notification_categories_are_optional_and_agree_with_the_switch() {
         let old: Preferences = serde_json::from_str(
@@ -531,7 +564,7 @@ mod tests {
     #[test]
     fn rejects_invalid_school_records() {
         let mut call = RollCall {
-            date: school_today().to_string(),
+            date: today().to_string(),
             entries: vec![AttendanceInput {
                 student_id: "child-1".into(),
                 status: "present".into(),
@@ -540,15 +573,15 @@ mod tests {
                 note: String::new(),
             }],
         };
-        assert!(call.valid());
+        assert!(call.valid(today()));
         call.entries[0].status = "absent".into();
-        assert!(!call.valid());
+        assert!(!call.valid(today()));
         call.entries[0].status = "present".into();
         call.entries[0].dismissed_at = Some("06:00".into());
-        assert!(!call.valid());
+        assert!(!call.valid(today()));
         call.entries[0].dismissed_at = None;
         call.entries.push(call.entries[0].clone());
-        assert!(!call.valid());
+        assert!(!call.valid(today()));
         assert!(!PublishedRecord::Report {
             id: "report".into(),
             student_id: "child".into(),
@@ -556,15 +589,15 @@ mod tests {
             gpa: 5.0,
             maximum: 4.0
         }
-        .valid());
-        assert!(!date("2026-02-30"));
+        .valid(today()));
+        assert!(!date_on("2026-02-30", today()));
         assert!(!identifier("../other"));
     }
     #[test]
     fn grade_detail_is_optional_and_bounded() {
         let plain = r#"{"kind":"grade","id":"g","student_id":"child","subject":"Matematika","term":"Semester Ganjil 2026/2027","score":94.0,"maximum":100.0}"#;
         let record: PublishedRecord = serde_json::from_str(plain).unwrap();
-        assert!(record.valid());
+        assert!(record.valid(today()));
         // A grade without detail is stored exactly as before.
         assert_eq!(
             serde_json::to_value(&record).unwrap(),
@@ -580,7 +613,7 @@ mod tests {
             r#"{"assignment":94,"midterm":90,"final_exam":92,"subject_group":"Rumpun STEM & Inovasi Digital","subject_group_summary":"Fondasi logika kuantitatif","learning_outcome":"Sangat mandiri.","top_performer":true}"#,
         )
         .unwrap();
-        assert!(full.valid());
+        assert!(full.valid(today()));
         let PublishedRecord::Grade {
             detail: Some(detail),
             ..
@@ -591,22 +624,22 @@ mod tests {
         assert!(detail.top_performer && detail.final_exam == Some(92.0));
         // Each part is optional; top_performer defaults to false.
         let partial = with(r#"{"midterm":80}"#).unwrap();
-        assert!(partial.valid());
+        assert!(partial.valid(today()));
         assert_eq!(
             serde_json::to_value(&partial).unwrap()["detail"],
             serde_json::json!({"midterm":80.0,"top_performer":false})
         );
         // Components stay on the grade's scale, texts are bounded, a summary needs its group.
-        assert!(!with(r#"{"assignment":101}"#).unwrap().valid());
-        assert!(!with(r#"{"midterm":-1}"#).unwrap().valid());
-        assert!(!with(r#"{"subject_group":" "}"#).unwrap().valid());
+        assert!(!with(r#"{"assignment":101}"#).unwrap().valid(today()));
+        assert!(!with(r#"{"midterm":-1}"#).unwrap().valid(today()));
+        assert!(!with(r#"{"subject_group":" "}"#).unwrap().valid(today()));
         assert!(!with(r#"{"subject_group_summary":"Fondasi"}"#)
             .unwrap()
-            .valid());
+            .valid(today()));
         assert!(
             !with(&format!(r#"{{"learning_outcome":"{}"}}"#, "a".repeat(2001)))
                 .unwrap()
-                .valid()
+                .valid(today())
         );
         assert!(with(r#"{"rank":1}"#).is_err());
         assert!(with(r#"{"top_performer":"yes"}"#).is_err());
@@ -626,15 +659,15 @@ mod tests {
                     due_time: due_time.map(Into::into),
                 }
             };
-        let today = school_today().to_string();
-        assert!(announcement("general", false, None, None).valid());
-        assert!(announcement("important", true, Some(&today), Some("17:00")).valid());
-        assert!(announcement("important", false, Some(&today), None).valid());
+        let day = today().to_string();
+        assert!(announcement("general", false, None, None).valid(today()));
+        assert!(announcement("important", true, Some(&day), Some("17:00")).valid(today()));
+        assert!(announcement("important", false, Some(&day), None).valid(today()));
         // Approval is an action on an important announcement; a time needs its date.
-        assert!(!announcement("general", true, None, None).valid());
-        assert!(!announcement("important", true, None, Some("17:00")).valid());
-        assert!(!announcement("urgent", false, None, None).valid());
-        assert!(!announcement("important", true, Some("2026-02-30"), None).valid());
+        assert!(!announcement("general", true, None, None).valid(today()));
+        assert!(!announcement("important", true, None, Some("17:00")).valid(today()));
+        assert!(!announcement("urgent", false, None, None).valid(today()));
+        assert!(!announcement("important", true, Some("2026-02-30"), None).valid(today()));
         let record: PublishedRecord = serde_json::from_str(
             r#"{"kind":"announcement","id":"a","title":"T","body":"B","note":"","priority":"general","approval":false,"due_date":null,"due_time":null}"#,
         )

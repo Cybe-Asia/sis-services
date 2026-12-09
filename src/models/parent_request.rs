@@ -35,11 +35,11 @@ pub struct ParentRequestInput {
     pub attachment_id: Option<String>,
 }
 impl ParentRequestInput {
-    pub fn valid(&self) -> bool {
+    /// `today` is the child's school day (WIB for IIEC, Toronto time for Braemar).
+    pub fn valid(&self, today: NaiveDate) -> bool {
         let Ok(date) = NaiveDate::parse_from_str(&self.date, "%Y-%m-%d") else {
             return false;
         };
-        let today = (chrono::Utc::now() + chrono::Duration::hours(7)).date_naive();
         if uuid::Uuid::parse_str(&self.idempotency_key).is_err()
             || self.student_id.is_empty()
             || self.student_id.len() > 128
@@ -108,11 +108,12 @@ mod tests {
     use super::*;
     #[test]
     fn only_future_bounded_reports() {
+        let today = NaiveDate::from_ymd_opt(2030, 1, 11).unwrap();
         let mut input = ParentRequestInput {
             idempotency_key: uuid::Uuid::new_v4().to_string(),
             student_id: "owned".into(),
             kind: RequestKind::Leave,
-            date: chrono::Utc::now().date_naive().to_string(),
+            date: today.to_string(),
             time: None,
             teacher_email: None,
             reason: Some("sick".into()),
@@ -120,11 +121,17 @@ mod tests {
             date_to: None,
             attachment_id: None,
         };
-        assert!(input.valid());
+        assert!(input.valid(today));
         input.date = "2000-01-01".into();
-        assert!(!input.valid());
-        input.date = chrono::Utc::now().date_naive().to_string();
+        assert!(!input.valid(today));
+        // 20:00 EST on the 11th is 08:00 WIB on the 12th: leave for the 11th is still today in Toronto.
+        let at = 1_894_410_000_000;
+        let toronto = crate::tenant_registry::region::local_at(crate::tenant_registry::region::zone("America/Toronto"), at);
+        let jakarta = crate::tenant_registry::region::local_at(crate::tenant_registry::region::JAKARTA, at);
+        input.date = today.to_string();
+        assert!(input.valid(toronto.date()));
+        assert!(!input.valid(jakarta.date()));
         input.teacher_email = Some("foreign@example.test".into());
-        assert!(!input.valid());
+        assert!(!input.valid(today));
     }
 }

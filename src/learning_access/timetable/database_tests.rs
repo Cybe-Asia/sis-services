@@ -80,7 +80,7 @@ fn command(meeting: Meeting, action: Action, version: u32, pv: u32) -> Change {
 }
 fn first_day() -> chrono::NaiveDate {
     use chrono::Datelike;
-    let mut day = crate::school_portal::model::school_today() + chrono::Duration::days(14);
+    let mut day = crate::school_portal::model::school_today(crate::tenant_registry::region::JAKARTA) + chrono::Duration::days(14);
     while day.weekday().number_from_monday() != 1 {
         day += chrono::Duration::days(1);
     }
