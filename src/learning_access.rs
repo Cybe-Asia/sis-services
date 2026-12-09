@@ -145,29 +145,43 @@ pub(crate) async fn calendar_actor(
         .roles
         .as_ref()
         .is_some_and(|rs| rs.iter().any(|r| r == "owner"));
-    let mut schools = m.school_ids.unwrap_or_default();
-    let mut tenants = m.tenant_ids.unwrap_or_default();
     let selected = selection
         .pair()
         .map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    if owner && selected.is_none() {
-        return Err(failure(StatusCode::BAD_REQUEST));
-    }
-    if let Some((school, tenant)) = selected {
-        if !crate::school_portal::staff_capability::live_scope(
-            &schools, &tenants, school, tenant,
-        ) {
-            return Err(failure(StatusCode::FORBIDDEN));
-        }
-        schools = vec![school.into()];
-        tenants = vec![tenant.into()];
-    }
+    let (schools, tenants) = calendar_scope(
+        owner,
+        m.school_ids.unwrap_or_default(),
+        m.tenant_ids.unwrap_or_default(),
+        selected,
+    )
+    .map_err(failure)?;
     Ok((
         m.staff_member_id.unwrap_or_default(),
         if owner { "owner" } else { "admin" }.into(),
         schools,
         tenants,
     ))
+}
+/// The schools an administrator's context read covers. A named school must be in the session's own
+/// lists. Without one, the session's lists stand: Auth lists an Owner's schools of its own tenant
+/// (ADR 0029), so an Owner of one tenant reads its own schools and never another tenant's. Only an
+/// Owner whose session spans several tenants must still name a school.
+fn calendar_scope(
+    owner: bool,
+    schools: Vec<String>,
+    tenants: Vec<String>,
+    selected: Option<(&str, &str)>,
+) -> Result<(Vec<String>, Vec<String>), StatusCode> {
+    match selected {
+        Some((school, tenant)) => {
+            if !crate::school_portal::staff_capability::live_scope(&schools, &tenants, school, tenant) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            Ok((vec![school.into()], vec![tenant.into()]))
+        }
+        None if owner && tenants.len() != 1 => Err(StatusCode::BAD_REQUEST),
+        None => Ok((schools, tenants)),
+    }
 }
 pub(crate) async fn administrator_actor(
     config: &AppConfig,
@@ -688,6 +702,48 @@ mod tests {
         let (valid, server) = response(r#"{"active":false}"#.to_owned()).await;
         assert!(!read_membership(valid).await.unwrap().active);
         server.abort();
+    }
+    #[test]
+    fn calendar_scope_keeps_an_owner_inside_its_own_tenant() {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Braemar's Owner, as Auth lists it: its tenant and that tenant's school.
+        let braemar = || (v(&["SCH-BRAEMAR"]), v(&["TENANT-002"]));
+        let (s, t) = braemar();
+        assert_eq!(calendar_scope(true, s, t, None), Ok(braemar()), "no school named: its own");
+        let (s, t) = braemar();
+        assert_eq!(calendar_scope(true, s, t, Some(("SCH-BRAEMAR", "TENANT-002"))), Ok(braemar()));
+        let (s, t) = braemar();
+        assert_eq!(
+            calendar_scope(true, s, t, Some(("SCH-IISS", "TENANT-001"))),
+            Err(StatusCode::FORBIDDEN),
+            "another tenant's school is refused"
+        );
+        let (s, t) = braemar();
+        assert_eq!(
+            calendar_scope(true, s, t, Some(("SCH-BRAEMAR", "TENANT-001"))),
+            Err(StatusCode::FORBIDDEN),
+            "its school under another tenant is refused"
+        );
+        // IIEC's Owner: two schools of TENANT-001, and never Braemar's.
+        let iiec = || (v(&["SCH-IIHS", "SCH-IISS"]), v(&["TENANT-001"]));
+        let (s, t) = iiec();
+        assert_eq!(calendar_scope(true, s, t, None), Ok(iiec()));
+        let (s, t) = iiec();
+        assert_eq!(calendar_scope(true, s, t, Some(("SCH-BRAEMAR", "TENANT-002"))), Err(StatusCode::FORBIDDEN));
+        // A session over several tenants (support access never is) must name a school.
+        assert_eq!(
+            calendar_scope(true, v(&["SCH-A", "SCH-B"]), v(&["TENANT-001", "TENANT-002"]), None),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        // A school administrator reads its own schools, as before.
+        assert_eq!(
+            calendar_scope(false, v(&["SCH-BRAEMAR"]), v(&["TENANT-002"]), None),
+            Ok(braemar())
+        );
+        assert_eq!(
+            calendar_scope(false, v(&["SCH-BRAEMAR"]), v(&["TENANT-002"]), Some(("SCH-IISS", "TENANT-001"))),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
     #[test]
     fn identifiers_cannot_change_query_keys() {
