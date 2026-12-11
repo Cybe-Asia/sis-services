@@ -4,8 +4,8 @@
 use super::*;
 use chrono::{Datelike, Timelike};
 
-/// shortcut: one school start for every class (shared/student-attendance/v1: 07:30 school time) and five minutes of
-/// grace; read it from the class's first meeting of the day once every timetable is published.
+/// A class starts at its first published meeting of the school day; a class without one that day starts 07:30 school
+/// time (shared/student-attendance/v1), as every class did before timetables. Five minutes of grace.
 const STARTS_AT: (u32, u32) = (7, 30);
 const GRACE_MINUTES: u32 = 5;
 
@@ -18,9 +18,9 @@ pub(super) fn open_at(weekday: chrono::Weekday, hour: u32) -> bool {
     weekday.number_from_monday() <= 5 && OPEN_HOURS.contains(&hour)
 }
 
-/// `present` up to the start plus grace, `late` after it.
-pub(super) fn status_at(hour: u32, minute: u32) -> &'static str {
-    if hour * 60 + minute <= STARTS_AT.0 * 60 + STARTS_AT.1 + GRACE_MINUTES {
+/// `present` up to the class's start plus grace, `late` after it.
+pub(super) fn status_at(start: (u32, u32), hour: u32, minute: u32) -> &'static str {
+    if hour * 60 + minute <= start.0 * 60 + start.1 + GRACE_MINUTES {
         "present"
     } else {
         "late"
@@ -40,12 +40,21 @@ const NOT_A_HOLIDAY: &str = "WHERE NOT EXISTS { MATCH(h:EducationCalendarEntry {
      WHERE h.start_date<=$date AND h.end_date>=$date AND h.payload CONTAINS '\"kind\":\"holiday\"' \
      AND (h.audience='school' OR c.section_id IN coalesce(h.section_ids,[])) }";
 
+/// The earliest published (not archived) meeting of each enrolled section within the school day [$from, $to) in epoch ms.
+fn first_meetings_cypher() -> String {
+    format!(
+        "{STUDENT} WITH DISTINCT c CALL {{ WITH c MATCH (m:LearningClassMeeting {{school_id:$school,tenant_id:$tenant,class_id:c.section_id}}) \
+         WHERE coalesce(m.status,'published')='published' AND m.starts_at>=$from AND m.starts_at<$to RETURN min(m.starts_at) AS first }} \
+         RETURN c.section_id AS section,first"
+    )
+}
+
 /// Creates the day's record in each enrolled section that has no holiday today, or returns the existing one.
 fn record_cypher() -> String {
     format!(
         "{STUDENT} WITH DISTINCT p,s,c {NOT_A_HOLIDAY} \
          MERGE(r:AttendanceRecord {{section_id:c.section_id,applicant_student_id:s.studentId,date:$date}}) \
-         ON CREATE SET r.record_id='ATT-'+randomUUID(),r.status=$status,r.arrived_at=$arrived, \
+         ON CREATE SET r.record_id='ATT-'+randomUUID(),r.status=coalesce($statuses[c.section_id],$status),r.arrived_at=$arrived, \
          r.recorded_at=datetime(),r.recorded_by=p.id,r.source='student_check_in' \
          MERGE(s)-[:HAS_ATTENDANCE]->(r) \
          RETURN DISTINCT s.studentId AS student,c.section_id AS section,r.status AS status, \
@@ -78,6 +87,42 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
     }
     let date = now.date().to_string();
     let arrived = format!("{:02}:{:02}", now.hour(), now.minute());
+    let day = crate::tenant_registry::region::day_start_ms(zone, now.date());
+    let next_day = crate::tenant_registry::region::day_start_ms(zone, now.date() + chrono::Days::new(1));
+    let mut starts = std::collections::HashMap::new();
+    let mut meetings = s
+        .graph
+        .execute(
+            query(&first_meetings_cypher())
+                .param("principal", a.id.clone())
+                .param("school", q.school_id.clone())
+                .param("tenant", q.tenant_id.clone())
+                .param("from", day)
+                .param("to", next_day),
+        )
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+    while let Some(row) = meetings
+        .next()
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
+    {
+        let section: String = row
+            .get("section")
+            .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        let first: Option<i64> = row
+            .get("first")
+            .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        let start = first.map_or(STARTS_AT, |ms| {
+            let t = crate::tenant_registry::region::local_at(zone, ms);
+            (t.hour(), t.minute())
+        });
+        starts.insert(section, start);
+    }
+    let statuses: std::collections::HashMap<String, &str> = starts
+        .iter()
+        .map(|(section, start)| (section.clone(), status_at(*start, now.hour(), now.minute())))
+        .collect();
     let cypher = record_cypher();
     let mut rows = s
         .graph
@@ -87,12 +132,13 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
                 .param("school", q.school_id.clone())
                 .param("tenant", q.tenant_id.clone())
                 .param("date", date.clone())
-                .param("status", status_at(now.hour(), now.minute()))
+                .param("statuses", statuses)
+                .param("status", status_at(STARTS_AT, now.hour(), now.minute()))
                 .param("arrived", arrived),
         )
         .await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?;
-    let mut first: Option<(String, String, Option<String>, String)> = None;
+    let mut first: Option<(String, String, String, Option<String>, String)> = None;
     let mut students = BTreeSet::new();
     while let Some(row) = rows
         .next()
@@ -106,6 +152,8 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
         if first.is_none() {
             first = Some((
                 student,
+                row.get("section")
+                    .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?,
                 row.get("status")
                     .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?,
                 row.get::<String>("arrived").ok().filter(|v| !v.is_empty()),
@@ -115,9 +163,10 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
         }
     }
     // No active enrolment, or a binding that resolves to more than one Student, never writes for anyone.
-    let (Some((student, status, arrived, source)), 1) = (first, students.len()) else {
+    let (Some((student, section, status, arrived, source)), 1) = (first, students.len()) else {
         return Err(failure(StatusCode::FORBIDDEN));
     };
+    let starts_at = starts.get(&section).copied().unwrap_or(STARTS_AT);
     Ok(json!({
         "contractVersion": 1,
         "databaseId": identity(&s.graph).await?,
@@ -129,7 +178,7 @@ async fn write(s: &AppState, h: &HeaderMap, q: &CheckInScope) -> Result<Value, F
         "status": status,
         "arrivedAt": arrived,
         "source": source,
-        "startsAt": format!("{:02}:{:02}", STARTS_AT.0, STARTS_AT.1),
+        "startsAt": format!("{:02}:{:02}", starts_at.0, starts_at.1),
     }))
 }
 
@@ -170,6 +219,7 @@ mod tests {
                 .param("school", "SCH")
                 .param("tenant", "T")
                 .param("date", date)
+                .param("statuses", std::collections::HashMap::<String, String>::new())
                 .param("status", "present")
                 .param("arrived", "07:00");
             async move {
@@ -199,9 +249,14 @@ mod tests {
     }
     #[test]
     fn on_time_until_five_minutes_after_the_start_then_late() {
-        assert_eq!(status_at(6, 45), "present");
-        assert_eq!(status_at(7, 35), "present");
-        assert_eq!(status_at(7, 36), "late");
-        assert_eq!(status_at(15, 19), "late");
+        // No meeting today: 07:30, as before.
+        assert_eq!(status_at(super::STARTS_AT, 6, 45), "present");
+        assert_eq!(status_at(super::STARTS_AT, 7, 35), "present");
+        assert_eq!(status_at(super::STARTS_AT, 7, 36), "late");
+        assert_eq!(status_at(super::STARTS_AT, 15, 19), "late");
+        // Braemar's first meeting at 08:45 Toronto.
+        assert_eq!(status_at((8, 45), 8, 0), "present");
+        assert_eq!(status_at((8, 45), 8, 50), "present");
+        assert_eq!(status_at((8, 45), 8, 51), "late");
     }
 }
