@@ -121,7 +121,7 @@
     "src/learning_access/timetable/validation.rs": "103693376e0942e5fdd5e4058bfccab0fe81c91846d6326f277557cd565de0df",
     "src/learning_access/timetable/weekly.rs": "6e7133d473711cc9d0d668c84c4ed34cadaa2f4af26554965bacd4740c6ed804",
     "src/learning_access/timetable/weekly/tests.rs": "0c3165c954e40427a377ad449b9ded85f282f618cd8f314c88bf0f4d3dc6c174",
-    "src/main.rs": "023e2cef6659e9799eeddc3979e1cc3f4a77892cd1888afce34f11fcac684061",
+    "src/main.rs": "42391f49eb7a86eaa71caa420fca0886768e2fa315c359a3750b69ec750a3eae",
     "src/models/attendance_model.rs": "ee56f2f99b7b6530e0a1c6e805600ce290442afc4e0b4b45af7ec6f88d538972",
     "src/models/grade_model.rs": "8bb3b2e6859ff97f6901052cee0e0725d0c2794512406ca68b4e814eb355f798",
     "src/models/mod.rs": "932126d78aa329b67459a410543f4d3a460e6d228f96f3826fe40da656c092dc",
@@ -185,9 +185,9 @@
     "src/student_biodata/model.rs": "c8d87325d225c0a297b252f106c72c06c70d49e9c511ea672c84d97245d2453b",
     "src/student_biodata/repository.rs": "d1642dfabd7c1ef10deacdd52a307ba0f141ff12a3994a22779117e67be9c4a5",
     "src/student_biodata/tests.rs": "91b537ed47fddcf192f698c6ff1210a3bfe1ee0af2c9f1203f53077ffb0f857a",
-    "src/student_push.rs": "d5c274fd7c457f521b5ea655049dd97fe7ee512d6b0aad83efaad11bb4d69a83",
+    "src/student_push.rs": "17b4a71322617dd811e97ec35fecd630a3534668e17e643c78c582ec91000670",
     "src/student_push/database_tests.rs": "9fd8c4854fca3514a1e5dada77ee3e765e1eb2f25730d98fdcf02c2f1cad1b39",
-    "src/student_push/repository.rs": "4f5705ede0763ee5c94b57738a2f90a957782f52ef2e362206d8ae9d65d371f0",
+    "src/student_push/repository.rs": "290ca8e56d97a4cfd7f8fad11aec0c513fd3b72964be090a1983e5217c43f22f",
     "src/student_push/tests.rs": "17ac6e5f597c4d3db0cda9d442f8aa3a6210018f8bef09a5d811a12d03b2ac93",
     "src/tenancy.rs": "6797e374219694cd1272c03386e9df7729ac5444980977bd53ad483d7a7d47ae",
     "src/tenancy/isolation_tests.rs": "2b598f54d201c8e6edd5326009e46bf9547efc9abaf79435ac99486295c8e396",
@@ -201,7 +201,11 @@
     "src/tenant_registry/repository.rs": "7d4d9c81468c7170ebc553a2946c254508e520a7aa2241873404df7ea59a1cbe",
     "src/utils/jwt.rs": "dc06927ef716fa5b55eee353fbf309143a26c232501ae5fb0af7bed1c4f469a0",
     "src/utils/mod.rs": "63d7d1b476d50a5a95b26c61a69de6af35b3ef4adb3fee359ebf61d62afc3adc",
-    "src/utils/response.rs": "fc7482bd9cdb4baeebc7414e4c0f9eab9399f0d998a6f70f0b0e2280b4ba6af2"
+    "src/utils/response.rs": "fc7482bd9cdb4baeebc7414e4c0f9eab9399f0d998a6f70f0b0e2280b4ba6af2",
+    "src/student_push/corrections.rs": "6575307853b329265254a2269bcb586287f09b8525f7fb2738ac510ef1f89ef8",
+    "src/student_push/corrections/outbox.rs": "e8baebca198cd99027eb8accbc388395de9bede6b7f5098cb3ae369e8beee4f8",
+    "src/student_push/corrections/tests.rs": "4d84da13a25646d312bcf0eac1f377bdc1ddd2ce6ffa6b3b63a6259ffcdd39ca",
+    "src/student_push/corrections/worker.rs": "91c2f83d42eba80a283102a75f321b1d1d32d413ee6a452a27c72c69ed1a22e9"
   },
   "testedRuntimeFreeze": {
     "Cargo.lock": "0e912aecca4edad25752a70f20b022e9774b8fb5d66f776eabba3617e40be888",

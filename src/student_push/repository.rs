@@ -17,7 +17,7 @@ pub async fn init(graph: &Graph) -> Result<(), Error> {
 /// A Student account that may hold a push device: the role is only `student`, no staff identity, and an active
 /// binding to a Student enrolled in an active class of the school (as for Student preferences).
 const STUDENT_ACCOUNT: &str = "u.role='student' AND coalesce(u.staffMemberId,'')='' AND all(role IN coalesce(u.roles,[]) WHERE role='student') AND NOT (u)-[:STAFF_PROFILE]->()";
-const ENROLLED: &str = "(s:Student)-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$school,tenant_id:$tenant})-[:ENROLLED_IN]->(sec:Section {status:'active',school_id:$school,tenant_id:$tenant})";
+pub(super) const ENROLLED: &str = "(s:Student)-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$school,tenant_id:$tenant})-[:ENROLLED_IN]->(sec:Section {status:'active',school_id:$school,tenant_id:$tenant})";
 
 /// True when `user` is a Student account with an active binding and class in the school.
 pub async fn student_in_school(
@@ -92,12 +92,29 @@ pub async fn recipients(
     students: Option<&[String]>,
     category: usize,
 ) -> Result<Vec<Recipient>, Error> {
+    let linked = linked_recipients(graph, class, school, tenant, students, category).await?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(linked
+        .into_iter()
+        .map(|(_, recipient)| recipient)
+        .filter(|r| seen.insert(r.id.clone()))
+        .collect())
+}
+
+pub(super) async fn linked_recipients(
+    graph: &Graph,
+    class: &str,
+    school: &str,
+    tenant: &str,
+    students: Option<&[String]>,
+    category: usize,
+) -> Result<Vec<(String, Recipient)>, Error> {
     let fields = StudentNotificationCategories::STORED
         .map(|name| format!("u.student_notify_{name} AS {name}"))
         .join(",");
     let mut rows = graph
         .execute(
-            query(&format!("MATCH{ENROLLED} WHERE sec.section_id=$class AND ($students IS NULL OR s.studentId IN $students) MATCH(b:LearningStudentBinding {{student_id:s.studentId,status:'ACTIVE',school_id:$school,tenant_id:$tenant}}) MATCH(u:User {{id:b.user_id}}) WHERE {STUDENT_ACCOUNT} RETURN DISTINCT u.id AS id,coalesce(u.student_locale,'en') AS locale,coalesce(u.student_notifications,true) AS notifications,{fields} ORDER BY id LIMIT 1001"))
+            query(&format!("MATCH{ENROLLED} WHERE sec.section_id=$class AND ($students IS NULL OR s.studentId IN $students) MATCH(b:LearningStudentBinding {{student_id:s.studentId,status:'ACTIVE',school_id:$school,tenant_id:$tenant}}) MATCH(u:User {{id:b.user_id}}) WHERE {STUDENT_ACCOUNT} RETURN DISTINCT s.studentId AS student,u.id AS id,coalesce(u.student_locale,'en') AS locale,coalesce(u.student_notifications,true) AS notifications,{fields} ORDER BY id LIMIT 1001"))
                 .param("class", class)
                 .param("school", school)
                 .param("tenant", tenant)
@@ -113,13 +130,17 @@ pub async fn recipients(
         let saved = StudentNotificationCategories::STORED
             .map(|name| row.get::<Option<bool>>(name).ok().flatten());
         let user = row.get::<String>("id")?;
-        found.push(Recipient {
-            id: format!("student:{user}"),
-            user: Some(user),
-            locale: row.get::<String>("locale")?,
-            notify: notifications
-                && StudentNotificationCategories::stored(notifications, saved).values()[category],
-        });
+        found.push((
+            row.get("student")?,
+            Recipient {
+                id: format!("student:{user}"),
+                user: Some(user),
+                locale: row.get::<String>("locale")?,
+                notify: notifications
+                    && StudentNotificationCategories::stored(notifications, saved).values()
+                        [category],
+            },
+        ));
     }
     Ok(found)
 }

@@ -200,6 +200,7 @@ async fn main() {
         config: cfg.clone(),
         http_client: reqwest::Client::new(),
     };
+    student_push::corrections::start(state.clone());
     let app = Router::new()
         .route("/api/v1/sis-service/health", get(health_check))
         .merge(sis_router())

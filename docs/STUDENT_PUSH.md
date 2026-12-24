@@ -95,3 +95,27 @@ No new settings: `NOTIFICATION_SERVICE_URL` and `NOTIFICATION_INTERNAL_TOKEN` (a
 Revert the image. Data can stay; to remove it: `MATCH(p:StudentPush) DELETE p`,
 `DROP CONSTRAINT student_push_key IF EXISTS`. Student devices are notification-services `PushDevice` rows with
 `recipientId STARTS WITH 'student:'`.
+
+## Corrected assessment results
+
+Learning calls `POST /internal/learning/grade-corrections?schoolId=…&tenantId=…` on the private SIS TLS
+origin with the correcting staff member's bearer after committing a bank regrade. Do not expose this path
+on the public ingress. SIS requires Teacher/Owner class access and rejects the entire request if any target
+is outside the active class. Body fields are `classId`, `event` (the lowercase SHA-256 regrade event ID),
+and `corrections` (1–500 distinct attempts with `studentId`, `courseId`, `assessmentId`, `attemptId`,
+`parentVisible`). No user-supplied notification text, recipient, score or answer is accepted.
+
+Learning includes only changed scores that are already visible. Students open the exact result at
+`/quiz?class_id=…&course=…&assessment=…&attempt=…`. The child's eligible linked parent opens
+`/parent#tab=growth&student_id=…&course=…&assessment=…` for a chapter quiz or pop quiz.
+An exam is student-only. Multiple attempts of the same assessment have one parent destination.
+The Student grades switch, the Parent notification switch, school-local quiet hours and daily class cap
+apply. SIS resolves all targets with two bulk reads and rechecks eligibility immediately before sending.
+
+A 202 response means SIS accepted or recognized the event. Its existing StudentPush key deduplicates
+a replay per tenant, school, class and event. The same transaction queues GradePushPending jobs, one per
+eligible recipient and destination. The worker leases eight at a time, retries transient errors up to
+three times and removes completed jobs. A crash after provider acceptance and before acknowledgement
+may redeliver a push. The claim retains only counts (pushed, no_device, skipped, push_failed and pending).
+Only a provider acceptance increments pushed. It does not prove a device displayed the notification.
+Deploy SIS before Learning. A rollback can leave pending jobs until SIS is upgraded again.

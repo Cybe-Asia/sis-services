@@ -3,6 +3,7 @@
 //! teacher's own token, to tell a class that something was published. SIS picks the recipients, honours
 //! the Student's notification settings and writes the lock-screen text; the caller supplies neither.
 pub mod repository;
+pub(crate) mod corrections;
 use crate::school_broadcasts::{self, repository::Recipient};
 use crate::school_portal::model::identifier;
 use crate::AppState;
@@ -407,6 +408,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/sis-service/learning/student-push", post(notify))
         .layer(axum::extract::DefaultBodyLimit::max(16_384))
+        .merge(corrections::routes())
         .layer(axum::middleware::map_response(
             |mut r: axum::response::Response| async move {
                 r.headers_mut().insert(

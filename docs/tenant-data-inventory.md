@@ -95,6 +95,7 @@ Postgres table named in source has no row here. Checked against source on 2026-1
 | `SafetyReport` | yes | `tenant_id` | yes | 4 | Also `school_id`; photo base64 on the node. |
 | `SafetyReportNote` | yes | `parent: SafetyReport via ON` | yes | 3 | |
 | `SafetyRoster` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
+| `GradePushPending` | yes | `parent: StudentPush via PENDING` | yes | 3 | Transient recipient and result routing IDs, removed after delivery or final failure. |
 | `StudentPush` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `ParentSchoolRequest` | yes | `tenant_id` | yes | 4 | Also `school_id`; `attachment_id` names a file SIS does not store. |
 | `ParentGate` | yes | `parent: User via HAS_PARENT_GATE` | yes | 3 | Block Identity links/block flag per org. |
