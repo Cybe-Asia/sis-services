@@ -3,6 +3,7 @@ pub mod assessment_grades;
 pub(crate) mod auth;
 pub(crate) mod block_identity;
 mod messaging;
+mod weekly;
 mod safety;
 mod shop;
 pub mod model;
@@ -314,6 +315,7 @@ async fn teacher_calendar(
 }
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/internal/learning/kibo-week", get(weekly::facts))
         .route(
             "/api/v1/sis-service/learning/owner/student/preferences",
             get(student_preferences::read).post(student_preferences::write),

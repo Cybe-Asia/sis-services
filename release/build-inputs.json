@@ -51,7 +51,7 @@
     "src/bulk_import/model/tests.rs": "cee5a1cdd4af8c7c6fa248c6588e75d9268a4e23b95e88a5643d9a90f6d46360",
     "src/bulk_import/repository.rs": "6a5f12f669c8651bd78882aa4ba6f835747e7c3964c4822b0bfb75a916cb2ee0",
     "src/config/config.rs": "26a33b4cb043cabfe978ee89264d2e067fd26305da6e46fa32706d8479ded46c",
-    "src/config/mod.rs": "ce32964982e1aa99c3d1cd7381ad319ce39d48971094e2e301e9075a614e8e12",
+    "src/config/mod.rs": "00a50a186d0b3be6e0d47738f2400cba9433173e26507f68e74a6b2f9dceb004",
     "src/database/mod.rs": "182b9f59c6a176bcf3ccafa42aa28cbc84535b0aac5c66e746ad892a18c337e2",
     "src/database/neo4j.rs": "936f6cc6567b3d5370fc0dd0277c8a3105e6e06893f3b9ce2d3266f1a54ee217",
     "src/education_calendar/mod.rs": "29eb30be1c94a4281e90f02cab84050307a00e72acaac378abedbac49ef5cf9b",
@@ -156,7 +156,7 @@
     "src/school_portal/block_identity.rs": "2dbffc9c6a6c273c651899c6f2bc1a9b70dc896d312c47277c112a66923ab75e",
     "src/school_portal/database_tests.rs": "477fbc76fc0cb6936a35ae4376334be99688a15fc190a0d068b644a12b1096f1",
     "src/school_portal/messaging.rs": "14764cc558f736ca6e3fb6c77bf15b924224867470e625834a80f94376acf422",
-    "src/school_portal/mod.rs": "f7bf420018ebba3b143038214b5d6593499f27be629accca14315e10c942b98a",
+    "src/school_portal/mod.rs": "28ff17f71439e3171a49b753b9b8f4f3554b4e6e0eb0db25d29a8c310c42dd79",
     "src/school_portal/model.rs": "6fded81c6edd5288f01594918a0d582a7faf9aa58a56de681e1322ad1b9c8b3e",
     "src/school_portal/model/extracurricular.rs": "f96e87d50736ce0e3bcd1556442875f6525479d82f4f835c07d128b173a31bec",
     "src/school_portal/model/growth.rs": "a3841581dbd6e767305fc3202badff0228da6966ae66592251203df6e9b42e54",
@@ -205,7 +205,8 @@
     "src/student_push/corrections.rs": "6575307853b329265254a2269bcb586287f09b8525f7fb2738ac510ef1f89ef8",
     "src/student_push/corrections/outbox.rs": "e8baebca198cd99027eb8accbc388395de9bede6b7f5098cb3ae369e8beee4f8",
     "src/student_push/corrections/tests.rs": "4d84da13a25646d312bcf0eac1f377bdc1ddd2ce6ffa6b3b63a6259ffcdd39ca",
-    "src/student_push/corrections/worker.rs": "91c2f83d42eba80a283102a75f321b1d1d32d413ee6a452a27c72c69ed1a22e9"
+    "src/student_push/corrections/worker.rs": "91c2f83d42eba80a283102a75f321b1d1d32d413ee6a452a27c72c69ed1a22e9",
+    "src/school_portal/weekly.rs": "ee1eb23862e80a4ac9fcfa0d78d401b4a4418068c648d7fa78a1adfe36c97b21"
   },
   "testedRuntimeFreeze": {
     "Cargo.lock": "0e912aecca4edad25752a70f20b022e9774b8fb5d66f776eabba3617e40be888",
