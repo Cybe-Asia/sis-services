@@ -8,11 +8,13 @@ edition = "2021"
 #   - bcrypt password hashing (auth-services owns it)
 #   - document storage / S3 uploads (admission-services owns it)
 #   - email sending (notification-services owns it)
-# So aws-*, sha2, hex, bcrypt, and the bytes/tokio-util streaming deps
+# So aws-*, hex, bcrypt, and the bytes/tokio-util streaming deps
 # are not pulled in. Keeps the image smaller and the compile time
 # shorter on CI.
 [dependencies]
 base64 = "0.22"
+# Bind an import retry to the confirmed CSV without retaining contact data.
+sha2 = "0.11"
 axum = { version = "0.7", features = ["macros", "json"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "fs", "time"] }
 serde = { version = "1", features = ["derive"] }

@@ -14,6 +14,32 @@ fn codes(kind: Kind, text: &str) -> Vec<(usize, Option<&'static str>, &'static s
 }
 
 #[test]
+fn identical_students_without_a_nisn_need_review() {
+    let rows = file(Kind::Students, "schoolId,classId,fullName,dateOfBirth\nA,X,Siti,2014-01-01\nA,Y,SITI,2014-01-01\nA,X,Siti,2014-02-01").unwrap();
+    let mut seen = crate::bulk_import::SeenRows::default();
+    assert!(!seen.duplicate(Kind::Students, &rows[0]));
+    assert!(seen.duplicate(Kind::Students, &rows[1]));
+    assert!(!seen.duplicate(Kind::Students, &rows[2]));
+    let numbered = file(Kind::Students, "schoolId,classId,fullName,dateOfBirth,nisn\nA,X,Siti,2014-01-01,0012345678\nA,X,Siti,2014-01-01,0098765432").unwrap();
+    assert!(seen.duplicate(Kind::Students, &numbered[0]));
+    let mut reversed = crate::bulk_import::SeenRows::default();
+    assert!(!reversed.duplicate(Kind::Students, &numbered[0]));
+    assert!(!reversed.duplicate(Kind::Students, &numbered[1]));
+    assert!(reversed.duplicate(Kind::Students, &rows[0]));
+}
+
+#[test]
+fn student_name_spacing_is_normalized_without_accepting_embedded_controls() {
+    let text = "schoolId,classId,fullName,dateOfBirth\nA,X,Siti  Aminah,2014-01-01\nA,Y,SITI AMINAH,2014-01-01";
+    let rows = file(Kind::Students, text).unwrap();
+    let mut seen = crate::bulk_import::SeenRows::default();
+    assert!(!seen.duplicate(Kind::Students, &rows[0]));
+    assert!(seen.duplicate(Kind::Students, &rows[1]));
+    let invalid = text.replace("Siti  Aminah", "\"Siti\nAminah\"");
+    assert!(codes(Kind::Students, &invalid).iter().any(|(_, field, _)| *field == Some("fullName")));
+}
+
+#[test]
 fn headers_are_exact_and_complete() {
     assert_eq!(file(Kind::Classes, "").unwrap_err().code, "EMPTY_FILE");
     assert_eq!(file(Kind::Classes, "schoolId,name,yearGroup,academicYear\n").unwrap_err().code, "EMPTY_FILE");

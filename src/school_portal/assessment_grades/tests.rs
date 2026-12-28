@@ -15,6 +15,7 @@ fn input() -> Import {
         attempt_id: "attempt".into(),
         attempt_revision: 5,
         term: "Term 1".into(),
+        correction_reason: None,
     }
 }
 fn export() -> Export {
@@ -70,9 +71,37 @@ fn strict_owner_input_and_export_binding() {
     raw["answers"] = json!([]);
     assert!(serde_json::from_value::<Export>(raw).is_err());
 }
+#[test]
+fn corrected_grade_requires_reason_newer_version_and_identical_target() {
+    let prior = export();
+    let mut new = export();
+    let mut request = input();
+    new.attempt_revision += 1;
+    request.attempt_revision += 1;
+    assert!(!new.can_replace(&prior, &request));
+    request.correction_reason = Some(" ".into());
+    assert!(!request.valid());
+    request.correction_reason = Some("Revised essay grade".into());
+    assert!(request.valid());
+    assert!(new.can_replace(&prior, &request));
+    assert!(!prior.can_replace(&new, &request));
+    new.student_id = "other".into();
+    assert!(!new.can_replace(&prior, &request));
+    new.subject = "seni_rupa".into();
+    assert!(new.matches(&request, "class", "teacher"));
+    assert!(!new.legacy_subject());
+    new.subject = "bad|code".into();
+    assert!(!new.matches(&request, "class", "teacher"));
+}
+
 #[tokio::test]
 #[ignore = "requires dedicated disposable graph on 3223; never clears unrelated records"]
 async fn isolated_import_replay_conflict_scope_and_parent_publication() {
+    exercise_import("mathematics").await;
+    exercise_import("seni_rupa").await;
+}
+
+async fn exercise_import(subject: &str) {
     use neo4rs::{query, Graph};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -97,12 +126,14 @@ async fn isolated_import_replay_conflict_scope_and_parent_publication() {
     e.class_id = run.clone();
     e.student_id = run.clone();
     e.author_id = run.clone();
-    let export_for_server = e.clone();
+    e.subject = subject.into();
+    let latest = Arc::new(std::sync::Mutex::new(e));
+    let export_for_server = latest.clone();
     let active = Arc::new(AtomicBool::new(true));
     let auth_active = active.clone();
     let teacher = run.clone();
     let router=Router::new().route("/api/v1/auth-service/oauth/membership",post(move||{let active=auth_active.clone();let teacher=teacher.clone();async move {if !active.load(Ordering::SeqCst){return (StatusCode::FORBIDDEN,Json(json!({})));}(StatusCode::OK,Json(json!({"active":true,"staffMemberId":teacher,"roles":["teacher"],"schoolIds":[teacher],"tenantIds":[teacher]})))}}))
-        .route("/api/v1/learning/grade-exports/courses/:c/items/:a/attempts/:t",get(move||{let e=export_for_server.clone();async move{Json(json!({"data":e}))}}));
+        .route("/api/v1/learning/grade-exports/courses/:c/items/:a/attempts/:t",get(move||{let e=export_for_server.lock().unwrap().clone();async move{Json(json!({"data":e}))}}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -125,6 +156,33 @@ async fn isolated_import_replay_conflict_scope_and_parent_publication() {
         HeaderValue::from_str(&format!("Bearer test.{payload}.stub")).unwrap(),
     );
     graph.run(query("CREATE(t:StaffMember {id:$run,email:$email,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$run],tenantIds:[$run],grade_test_run:$run}) CREATE(sec:Section {section_id:$run,name:'Test class',year_group:'7',school_id:$run,tenant_id:$run,status:'active',homeroom_staff_member_id:$run,grade_test_run:$run}) CREATE(u:User {id:$run,email:$parent,role:'parent',grade_test_run:$run})-[:HAS_APPLICATION]->(l:Lead {lead_id:$run,email:$parent,status:'verified',grade_test_run:$run})-[:HAS_STUDENT]->(s:Student {studentId:$run,fullName:'Isolated child',grade_test_run:$run})-[:ENROLLED_AS]->(en:EnrolledStudent {status:'active',school_id:$run,tenant_id:$run,grade_test_run:$run})-[:ENROLLED_IN]->(sec) CREATE(g:GradeEntry {entry_id:$run,section_id:$run,applicant_student_id:$run,subject:'mathematics',term:'Term 1',score:17.0,max_score:20.0,grade_test_run:$run}) CREATE(s)-[:HAS_GRADE]->(g)").param("run",run.clone()).param("email",format!("{run}@teacher.test")).param("parent",format!("{run}@parent.test"))).await.unwrap();
+    if subject == "seni_rupa" {
+        graph
+            .run(
+                query(
+                    "MATCH (sec:Section {section_id:$run}) SET sec.academic_year='2026/2027'
+             CREATE (:AcademicSubjectPlan {school_id:$run,tenant_id:$run,academic_year:'2026/2027',
+               grade:'7',active_subjects:['mathematics'],grade_test_run:$run})",
+                )
+                .param("run", run.clone()),
+            )
+            .await
+            .unwrap();
+        let blocked = repository::import(
+            graph.clone(),
+            &config,
+            headers.clone(),
+            run.clone(),
+            input(),
+            "inactive".into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(blocked.0, StatusCode::FORBIDDEN);
+        graph.run(query(
+            "MATCH (p:AcademicSubjectPlan {grade_test_run:$run}) SET p.active_subjects=['mathematics',$subject]"
+        ).param("run",run.clone()).param("subject",subject)).await.unwrap();
+    }
     let first = repository::import(
         graph.clone(),
         &config,
@@ -212,6 +270,7 @@ async fn isolated_import_replay_conflict_scope_and_parent_publication() {
         snapshot["records"][0]["content"]["id"],
         first["grade"]["id"]
     );
+    assert_eq!(snapshot["records"][0]["content"]["subject"], subject);
     assert_eq!(snapshot["records"][0]["content"]["score"], 48.0);
     assert_eq!(
         snapshot["records"][0]["content"]["source"]["attempt_revision"],
@@ -284,6 +343,73 @@ async fn isolated_import_replay_conflict_scope_and_parent_publication() {
         )
         .await
         .unwrap();
+    {
+        let mut updated = latest.lock().unwrap();
+        updated.attempt_revision += 1;
+        updated.score_minor = 4900;
+    }
+    let mut correction = input();
+    correction.attempt_revision += 1;
+    let missing = repository::import(
+        graph.clone(),
+        &config,
+        headers.clone(),
+        run.clone(),
+        correction.clone(),
+        "missing".into(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.0, StatusCode::CONFLICT);
+    correction.correction_reason = Some("Rubric corrected".into());
+    let corrected = repository::import(
+        graph.clone(),
+        &config,
+        headers.clone(),
+        run.clone(),
+        correction.clone(),
+        "correction".into(),
+    )
+    .await
+    .unwrap();
+    let retry = repository::import(
+        graph.clone(),
+        &config,
+        headers.clone(),
+        run.clone(),
+        correction.clone(),
+        "correction".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry, corrected);
+    assert_ne!(first["grade"]["id"], corrected["grade"]["id"]);
+    let updated = crate::school_portal::repository::parent_snapshot(&graph, &run)
+        .await
+        .unwrap();
+    assert_eq!(updated["records"].as_array().unwrap().len(), 1);
+    let content = &updated["records"][0]["content"];
+    assert_eq!(content["subject"], subject);
+    assert_eq!(content["id"], corrected["grade"]["id"]);
+    assert_eq!(content["score"], 49.0);
+    assert_eq!(content["source"]["attempt_revision"], 6);
+    let mut history = graph
+        .execute(
+            query(
+                "MATCH (a:SchoolPortalAudit {school_id:$run, kind:'assessment_grade_correction'})
+         MATCH (old:SchoolPublishedRecord {key:a.previous_record, superseded_by:a.replacement})
+         RETURN a.reason AS reason, old.payload AS previous",
+            )
+            .param("run", run.clone()),
+        )
+        .await
+        .unwrap();
+    let event = history.next().await.unwrap().unwrap();
+    assert_eq!(event.get::<String>("reason").unwrap(), "Rubric corrected");
+    let previous: serde_json::Value =
+        serde_json::from_str(&event.get::<String>("previous").unwrap()).unwrap();
+    assert_eq!(previous["score"], 48.0);
+    assert!(history.next().await.unwrap().is_none());
     active.store(false, Ordering::SeqCst);
     assert_eq!(
         repository::import(
@@ -291,8 +417,8 @@ async fn isolated_import_replay_conflict_scope_and_parent_publication() {
             &config,
             headers,
             run.clone(),
-            input(),
-            "command".into()
+            correction,
+            "correction".into()
         )
         .await
         .unwrap_err()

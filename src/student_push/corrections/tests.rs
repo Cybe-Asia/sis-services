@@ -41,7 +41,7 @@ fn opens_exact_result_without_scores_or_names() {
     let payload = job.payload("7A", "T", "en");
     assert_eq!(
         payload["url"],
-        "/parent#tab=growth&student_id=child&course=math&assessment=test"
+        "/parent#tab=growth&student_id=child&course=math&assessment=test&attempt=attempt"
     );
     assert_eq!(payload["title"], "Grade updated");
 }
@@ -73,8 +73,8 @@ fn only_targeted_and_willing_readers_get_valid_destinations() {
     let mut other = batch.corrections[0].clone();
     other.attempt_id = "other".into();
     batch.corrections.push(other);
-    // Two student attempts of the same quiz link to one parent result.
-    assert_eq!(deliveries(&batch, &by_child, false).unwrap().0.len(), 3);
+    // Each corrected attempt opens its own released result.
+    assert_eq!(deliveries(&batch, &by_child, false).unwrap().0.len(), 4);
     for c in &mut batch.corrections {
         c.parent_visible = false;
     }

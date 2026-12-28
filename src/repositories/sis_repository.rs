@@ -11,6 +11,7 @@
 //   straight-line case (one section per kid per year) is enough.
 
 mod admin_boundary;
+pub(crate) mod transfers;
 use crate::handlers::auth_helper::AdminActor;
 use admin_boundary::{execute, invalid, Resource, CHILD, CLASS_READ, ENROLMENT_MANAGE, RECORDS_MANAGE, SECTION_MANAGE};
 
@@ -363,8 +364,14 @@ pub async fn assign_students(
         "MATCH (sec:Section {{section_id: $section_id}}) \
          UNWIND $ids AS appId \
          MATCH (s:Student {{studentId: appId}})-[:ENROLLED_AS]->(e:EnrolledStudent) \
-         OPTIONAL MATCH (e)-[old:ENROLLED_IN]->(:Section) \
-         DELETE old \
+         OPTIONAL MATCH (e)-[old:ENROLLED_IN]->(previous:Section) \
+         FOREACH (_ IN CASE WHEN previous IS NOT NULL AND previous <> sec THEN [1] ELSE [] END | \
+           CREATE (e)-[:HAS_SECTION_TRANSFER]->(:SISSectionTransfer {{ \
+             id:randomUUID(), student_id:s.studentId, enrolled_student_id:e.student_id, \
+             tenant_id:sec.tenant_id, school_id:sec.school_id, academic_year:sec.academic_year, \
+             year_group:sec.year_group, previous_id:previous.section_id, previous_name:previous.name, \
+             section_id:sec.section_id, section_name:sec.name, staff_member_id:$actor, occurred_at:datetime($now)}})) \
+         FOREACH (_ IN CASE WHEN previous <> sec THEN [1] ELSE [] END | DELETE old) \
          MERGE (e)-[r:ENROLLED_IN]->(sec) \
          ON CREATE SET r.assigned_at = datetime($now) \
          {} \
@@ -400,6 +407,39 @@ pub struct SectionMemberRow {
     pub yearGroup: Option<String>,
     pub parentName: String,
     pub parentEmail: String,
+    pub guardianName: Option<String>,
+    pub imported: bool,
+}
+
+#[derive(Clone, serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementCandidate {
+    applicant_student_id: String,
+    student_number: String,
+    full_name: String,
+    current_class_name: Option<String>,
+}
+
+/// Use the placement guard here too. An unassigned child has no section to fan out from.
+pub async fn placement_candidates(
+    graph: &Graph, actor: &AdminActor, id: &str,
+) -> Result<Vec<PlacementCandidate>, RepositoryError> {
+    let child = admin_boundary::placement_rule();
+    let q = query(&format!(
+        "MATCH(sec:Section {{section_id:$id,status:'active'}}) \
+         MATCH (s:Student)-[:ENROLLED_AS]->(e:EnrolledStudent {{school_id:sec.school_id,tenant_id:sec.tenant_id,status:'active'}}) \
+         WHERE {child} AND NOT (e)-[:ENROLLED_IN]->(sec) \
+         OPTIONAL MATCH (e)-[:ENROLLED_IN]->(previous:Section) \
+         RETURN DISTINCT s.studentId AS student, e.student_number AS number, s.fullName AS name, previous.name AS currentClass \
+         ORDER BY name, student"
+    )).param("id", id);
+    let rows = execute(graph, actor, &[ENROLMENT_MANAGE], Resource::Section(id), q, None, None).await?;
+    rows.into_iter().map(|row| Ok(PlacementCandidate {
+        applicant_student_id: row.get("student").map_err(|_| invalid())?,
+        student_number: row.get("number").map_err(|_| invalid())?,
+        full_name: row.get("name").map_err(|_| invalid())?,
+        current_class_name: row.get("currentClass").ok(),
+    })).collect()
 }
 
 pub async fn list_section_members(
@@ -410,8 +450,12 @@ pub async fn list_section_members(
     let q = query(&format!(
         "MATCH (e:EnrolledStudent)-[:ENROLLED_IN]->(sec:Section {{section_id: $id}}) \
          MATCH (s:Student)-[:ENROLLED_AS]->(e) WHERE {CHILD} \
-         OPTIONAL MATCH (l:Lead)-[:HAS_STUDENT]->(s) \
+         OPTIONAL MATCH (l:Lead)-[:HAS_STUDENT]->(s) WHERE $contacts \
+         OPTIONAL MATCH (s)-[:HAS_GUARDIAN]->(guardian:Guardian) WHERE $administrator AND guardian.school_id=sec.school_id AND guardian.tenant_id=sec.tenant_id \
+         WITH s, e, l, guardian ORDER BY guardian.position, guardian.guardian_id \
+         WITH s, e, l, head(collect(guardian.full_name)) AS guardianName \
          RETURN \
+           guardianName, coalesce(s.applicantStatus='imported',false) AS imported, \
            s.studentId AS applicantStudentId, \
            e.student_number AS studentNumber, \
            s.fullName AS fullName, \
@@ -425,6 +469,8 @@ pub async fn list_section_members(
     let mut out = Vec::new();
     for row in rs {
         out.push(SectionMemberRow {
+            guardianName: row.get("guardianName").ok(),
+            imported: row.get("imported").unwrap_or(false),
             applicantStudentId: row.get::<String>("applicantStudentId").unwrap_or_default(),
             studentNumber: row.get::<String>("studentNumber").unwrap_or_default(),
             fullName: row.get::<String>("fullName").unwrap_or_default(),
@@ -635,6 +681,19 @@ pub struct BulkAttendanceEntry {
     pub notes: Option<String>,
 }
 
+// Caller has already restricted s to the authenticated family. Preserve the school and class
+// of each historical record for both /me/attendance and the Parent arrival/departure times.
+pub(crate) const PARENT_ATTENDANCE: &str = "MATCH (s)-[:ENROLLED_AS]->(e:EnrolledStudent {status:'active'})-[:ENROLLED_IN]->(current:Section) \
+         MATCH (r:AttendanceRecord {applicant_student_id:s.studentId}) \
+         MATCH (sec:Section {section_id:r.section_id,school_id:e.school_id,tenant_id:e.tenant_id}) \
+         WHERE current.school_id=e.school_id AND current.tenant_id=e.tenant_id AND (sec=current OR EXISTS { \
+           MATCH (e)-[:HAS_SECTION_TRANSFER]->(move:SISSectionTransfer {student_id:s.studentId, enrolled_student_id:e.student_id, \
+             school_id:e.school_id,tenant_id:e.tenant_id,previous_id:sec.section_id}) \
+         } OR EXISTS { MATCH (h:SISEnrollmentHandover {id:e.handover_id,student_id:s.studentId,version:1, \
+           school_id:e.school_id,tenant_id:e.tenant_id,enrolled_student_id:e.student_id,section_id:sec.section_id}) })";
+
+pub(crate) const ATTENDANCE_PERIOD: &str = include_str!("sis_repository/attendance_period.cypher");
+
 /// Upserts attendance for a set of students on one date. Idempotent —
 /// MERGE keyed on (section_id, applicant_student_id, date) so replaying
 /// the same call corrects instead of duplicating. Invalid or foreign entries
@@ -667,16 +726,15 @@ pub async fn upsert_attendance_batch(
         .map(|e| e.applicant_student_id.clone())
         .collect();
     let statuses: Vec<String> = valid.iter().map(|e| e.status.clone()).collect();
-    let notes: Vec<String> = valid
-        .iter()
-        .map(|e| e.notes.clone().unwrap_or_default())
-        .collect();
+    let notes: Vec<Option<String>> = valid.iter().map(|e| e.notes.clone()).collect();
 
     let q = query(
-        "MATCH (sec:Section {section_id: $section_id}) \
+        &"MATCH (sec:Section {section_id: $section_id}) \
          UNWIND range(0, size($ids) - 1) AS i \
          WITH sec, $ids[i] AS sid, $statuses[i] AS st, $notes[i] AS nt \
          MATCH (s:Student {studentId: sid})-[:ENROLLED_AS]->(e:EnrolledStudent)-[:ENROLLED_IN]->(sec) \
+         WITH *, $date AS attendanceDay \
+         /*ATTENDANCE_PERIOD*/ \
          MERGE (r:AttendanceRecord { \
             section_id: $section_id, \
             applicant_student_id: sid, \
@@ -684,11 +742,11 @@ pub async fn upsert_attendance_batch(
          }) \
          ON CREATE SET r.record_id = 'ATT-' + randomUUID() \
          SET r.status = st, \
-             r.notes = nt, \
+             r.notes = coalesce(nt, r.notes), \
              r.recorded_at = datetime(), \
              r.recorded_by = $by \
          MERGE (s)-[:HAS_ATTENDANCE]->(r) \
-         RETURN count(DISTINCT r) AS n"
+         RETURN count(DISTINCT r) AS n".replace("/*ATTENDANCE_PERIOD*/", ATTENDANCE_PERIOD)
     )
     .param("section_id", section_id.to_string())
     .param("date", date.to_string())
@@ -798,9 +856,10 @@ pub async fn list_attendance_for_parent(
     // Same Parent rule as /me/sections: only a verified parent's own children.
     let q = query(&format!(
         "{} AND l.lead_id IN $lead_ids WITH DISTINCT l, s \
-         MATCH (s)-[:ENROLLED_AS]->(e:EnrolledStudent)-[:ENROLLED_IN]->(sec:Section) \
-         MATCH (r:AttendanceRecord {{section_id: sec.section_id, applicant_student_id: s.studentId}}) \
+         {PARENT_ATTENDANCE} \
+         WITH DISTINCT s, e, sec, r, r.date AS attendanceDay \
          WHERE r.date >= $from AND r.date <= $to \
+         /*ATTENDANCE_PERIOD*/ \
          RETURN \
            s.studentId AS applicantStudentId, \
            s.fullName AS studentName, \
@@ -809,7 +868,7 @@ pub async fn list_attendance_for_parent(
            r.status AS status \
          ORDER BY r.date DESC, s.fullName",
         crate::school_portal::repository::PARENT
-    ))
+    ).replace("/*ATTENDANCE_PERIOD*/", ATTENDANCE_PERIOD))
     .param("lead_ids", lead_ids.to_vec())
     .param("sub", principal)
     .param("from", from_date.to_string())
@@ -890,10 +949,7 @@ pub async fn upsert_grades_batch(
         .collect();
     let scores: Vec<f64> = valid.iter().map(|e| e.score).collect();
     let maxes: Vec<f64> = valid.iter().map(|e| e.max_score).collect();
-    let notes: Vec<String> = valid
-        .iter()
-        .map(|e| e.notes.clone().unwrap_or_default())
-        .collect();
+    let notes: Vec<Option<String>> = valid.iter().map(|e| e.notes.clone()).collect();
 
     let q = query(
         "MATCH (sec:Section {section_id: $section_id}) \
@@ -902,16 +958,16 @@ pub async fn upsert_grades_batch(
          MATCH (s:Student {studentId: sid})-[:ENROLLED_AS]->(e:EnrolledStudent)-[:ENROLLED_IN]->(sec) \
          MERGE (g:GradeEntry { \
             section_id: $section_id, applicant_student_id: sid, \
-            subject: $subject, term: $term \
+            subject: $grade_subject, term: $term \
          }) \
          ON CREATE SET g.entry_id = 'GRD-' + randomUUID() \
-         SET g.score = sc, g.max_score = ms, g.notes = nt, \
+         SET g.score = sc, g.max_score = ms, g.notes = coalesce(nt, g.notes), \
              g.recorded_at = datetime(), g.recorded_by = $by \
          MERGE (s)-[:HAS_GRADE]->(g) \
          RETURN count(DISTINCT g) AS n"
     )
     .param("section_id", section_id.to_string())
-    .param("subject", subject.to_string())
+    .param("grade_subject", subject.to_string())
     .param("term", term.to_string())
     .param("ids", ids.clone())
     .param("scores", scores)
@@ -966,7 +1022,7 @@ pub async fn list_grades_for_subject_term(
          MATCH (s:Student)-[:ENROLLED_AS]->(e) WHERE {CHILD} \
          OPTIONAL MATCH (g:GradeEntry {{ \
             section_id: $section_id, applicant_student_id: s.studentId, \
-            subject: $subject, term: $term \
+            subject: $grade_subject, term: $term \
          }}) \
          RETURN \
            s.studentId AS applicantStudentId, \
@@ -979,7 +1035,7 @@ pub async fn list_grades_for_subject_term(
          ORDER BY s.fullName"
     ))
     .param("section_id", section_id.to_string())
-    .param("subject", subject.to_string())
+    .param("grade_subject", subject.to_string())
     .param("term", term.to_string());
     let rs = execute(graph, actor, &[RECORDS_MANAGE], Resource::Section(section_id), q, None, None).await?;
     let mut out = Vec::new();
@@ -1024,8 +1080,15 @@ pub async fn list_grades_for_parent(
     // Same Parent rule as /me/sections: only a verified parent's own children.
     let q = query(&format!(
         "{} AND l.lead_id IN $lead_ids WITH DISTINCT l, s \
-         MATCH (s)-[:ENROLLED_AS]->(e:EnrolledStudent)-[:ENROLLED_IN]->(sec:Section) \
-         MATCH (g:GradeEntry {{section_id: sec.section_id, applicant_student_id: s.studentId}}) \
+         MATCH (s)-[:ENROLLED_AS]->(e:EnrolledStudent {{status:'active'}})-[:ENROLLED_IN]->(current:Section) \
+         MATCH (g:GradeEntry {{applicant_student_id:s.studentId}}) \
+         MATCH (sec:Section {{section_id:g.section_id,school_id:e.school_id,tenant_id:e.tenant_id}}) \
+         WHERE current.school_id=e.school_id AND current.tenant_id=e.tenant_id AND (sec=current OR EXISTS {{ \
+           MATCH (e)-[:HAS_SECTION_TRANSFER]->(move:SISSectionTransfer {{student_id:s.studentId, enrolled_student_id:e.student_id, \
+             school_id:e.school_id,tenant_id:e.tenant_id,previous_id:sec.section_id}}) \
+         }} OR EXISTS {{ MATCH (h:SISEnrollmentHandover {{id:e.handover_id,student_id:s.studentId,version:1, \
+           school_id:e.school_id,tenant_id:e.tenant_id,enrolled_student_id:e.student_id,section_id:sec.section_id}}) }}) \
+         WITH DISTINCT s, sec, g \
          RETURN \
            s.studentId AS applicantStudentId, \
            s.fullName AS studentName, \
@@ -1154,17 +1217,23 @@ pub async fn import_student(
     let (year, academic): (String, String) = (row.get("year").map_err(|_| closed())?, row.get("academic").map_err(|_| closed())?);
     let student = format!("STUDENT-{}", Uuid::new_v4());
     let q = query(&format!(
-        "MATCH (sec:Section {{section_id:$class}}) \
+        // Serialize the identity check across parallel classes of one school.
+        "MATCH (school:School {{tenant_id:$in_tenant,school_id:$in_school}}) \
+         SET school._student_import_lock=true REMOVE school._student_import_lock \
+         WITH school MATCH (sec:Section {{section_id:$class}}) \
          WITH sec, sec.status='active' AND sec.school_id=$in_school AND sec.tenant_id=$in_tenant \
            AND sec.year_group=$year AND sec.academic_year=$academic AS open \
          OPTIONAL MATCH (other:Student) WHERE $nisn IS NOT NULL AND other.nisn=$nisn \
          WITH sec, open, count(other)=0 AS free \
-         FOREACH (_new IN CASE WHEN open AND free THEN [1] ELSE [] END | \
+         OPTIONAL MATCH (same:Student {{dateOfBirth:$birth}})-[:ENROLLED_AS]->(:EnrolledStudent {{tenant_id:$in_tenant,school_id:$in_school,status:'active'}}) \
+         WHERE ($nisn IS NULL OR coalesce(trim(same.nisn),'')='') AND [part IN split(toLower(same.fullName), ' ') WHERE part <> '']=[part IN split(toLower($name), ' ') WHERE part <> ''] \
+         WITH sec, open, free, count(same)>0 AS duplicate \
+         FOREACH (_new IN CASE WHEN open AND free AND NOT duplicate THEN [1] ELSE [] END | \
            CREATE (s:Student {{studentId:$student,fullName:$name,dateOfBirth:$birth,gender:$gender,nisn:$nisn,birthPlace:$place, \
              applicantStatus:'imported',import_id:$import,createdAt:datetime(),updatedAt:datetime()}}) \
            {} \
            SET e.import_id=$import, audit.import_id=$import) \
-         RETURN open, free",
+         RETURN open, free, duplicate",
         crate::enrollment_handover::enrolment::create("import", "bulk_import")
     ))
     .param("class", s.class_id)
@@ -1185,6 +1254,7 @@ pub async fn import_student(
     match (flag("open"), flag("free")) {
         (false, _) => Err(closed()),
         (_, false) => Err(RepositoryError::DbError("NISN_IN_USE".into())),
+        _ if flag("duplicate") => Err(RepositoryError::DbError("DUPLICATE_ROW".into())),
         _ => Ok((student, permanent)),
     }
 }

@@ -15,28 +15,28 @@ fn notice(v: Value) -> Option<Notice> {
 }
 
 #[test]
-fn the_lock_screen_text_is_fixed_per_kind_and_language_and_links_only_an_id() {
-    let a = push_payload(&reader("id", true), Kind::Assignment, "A-1");
+fn the_lock_screen_text_is_fixed_and_assessments_open_the_target_class() {
+    let a = push_payload(&reader("id", true), Kind::Assignment, "A-1", "7B");
     assert_eq!(a["recipientId"], "student:u1");
     assert_eq!(a["title"], "Tugas baru");
     assert_eq!(a["url"], "/lessons?assignment=A-1");
-    let q = push_payload(&reader("en", true), Kind::Assessment, "Q-1");
+    let q = push_payload(&reader("en", true), Kind::Assessment, "Q-1", "7B");
     assert_eq!(q["title"], "New quiz");
-    assert_eq!(q["url"], "/tests?assessment=Q-1");
-    let r = push_payload(&reader("id-ID", true), Kind::ReportCard, "R-1");
+    assert_eq!(q["url"], "/tests?assessment=Q-1&class_id=7B");
+    let r = push_payload(&reader("id-ID", true), Kind::ReportCard, "R-1", "7B");
     assert_eq!(r["body"], "Rapormu sudah bisa dilihat.");
     assert_eq!(r["url"], "/report-cards");
-    let l = push_payload(&reader("id", true), Kind::LiveStarted, "S-1");
+    let l = push_payload(&reader("id", true), Kind::LiveStarted, "S-1", "7B");
     assert_eq!(l["title"], "Kelas live dimulai");
     assert_eq!(l["url"], "/lessons?mode=live&session=S-1");
-    let c = push_payload(&reader("id", true), Kind::ContentUpdated, "C-1@2026112409");
+    let c = push_payload(&reader("id", true), Kind::ContentUpdated, "C-1@2026112409", "7B");
     assert_eq!(c["title"], "Materi diperbarui");
     assert_eq!(
         c["body"],
         "Gurumu memperbarui materi. Buka app supaya materi di tablet ikut terbaru."
     );
     assert_eq!(c["url"], "/lessons");
-    let c_en = push_payload(&reader("en", true), Kind::ContentUpdated, "C-1@2026112409");
+    let c_en = push_payload(&reader("en", true), Kind::ContentUpdated, "C-1@2026112409", "7B");
     assert_eq!(c_en["title"], "Lessons updated");
     assert_eq!(
         c_en["body"],
@@ -46,6 +46,34 @@ fn the_lock_screen_text_is_fixed_per_kind_and_language_and_links_only_an_id() {
     for v in [a, q, r, l, c, c_en] {
         assert_eq!(v.as_object().unwrap().len(), 4, "{v}");
     }
+}
+
+#[test]
+fn one_restricted_quiz_claim_for_all_attendees_and_separate_modules() {
+    let mut body = json!({"kind":"assessment.published","ref":"Q","classId":"7a","courseId":"math",
+        "studentIds":(0..1000).map(|i| format!("s{i}")).collect::<Vec<_>>()});
+    assert_eq!(notice(body.clone()).unwrap().fact(), "math|Q");
+    body["courseId"] = json!("science");
+    assert_eq!(notice(body.clone()).unwrap().fact(), "science|Q");
+    body["studentIds"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("extra"));
+    assert!(notice(body).is_none());
+    assert!(notice(
+        json!({"kind":"assessment.published","ref":"Q","classId":"7a","courseId":"bad|key"})
+    )
+    .is_none());
+    assert!(notice(
+        json!({"kind":"assignment.published","ref":"Q","classId":"7a","courseId":"math"})
+    )
+    .is_none());
+    assert_eq!(
+        notice(json!({"kind":"assessment.published","ref":"Q","classId":"7a"}))
+            .unwrap()
+            .fact(),
+        "Q"
+    );
 }
 
 #[test]

@@ -153,7 +153,7 @@ async fn students_register_their_own_device_and_only_willing_students_of_the_cla
         calls.lock().unwrap().clear();
         let key = format!("{m}|fan-out");
         assert!(matches!(repository::claim(&graph, &key, "assignment.published", &a, &m, &m, "2026-11-21", 20, 3).await?, Claim::Fresh));
-        let n = Notice { kind: Kind::Assignment, reference: "A-9".into(), class_id: a.clone(), student_ids: None };
+        let n = Notice { kind: Kind::Assignment, course_id: None, reference: "A-9".into(), class_id: a.clone(), student_ids: None };
         fan_out(state.clone(), "TENANT-002".into(), key.clone(), n, found, false).await;
         {
             let calls = calls.lock().unwrap();
@@ -164,6 +164,30 @@ async fn students_register_their_own_device_and_only_willing_students_of_the_cla
         let mut rows = graph.execute(query("MATCH(p:StudentPush {key:$key}) RETURN p.status AS status,p.pushed AS pushed,p.skipped AS skipped").param("key", key)).await?;
         let row = rows.next().await?.ok_or("claim missing")?;
         assert_eq!((row.get::<String>("status")?, row.get::<i64>("pushed")?, row.get::<i64>("skipped")?), ("sent".into(), 1, 2));
+        // A launch for 65 attendees is one claim. All 65 receive exactly one
+        // notice through the synthetic endpoint, no other student is included.
+        graph.run(query("MATCH(sec:Section {section_id:$a}) UNWIND range(10,74) AS n
+            CREATE(:User {id:$m+'-u'+toString(n),role:'student',push_tag:$m})
+            CREATE(:LearningStudentBinding {user_id:$m+'-u'+toString(n),student_id:$m+'-s'+toString(n),school_id:$m,tenant_id:$m,status:'ACTIVE',push_tag:$m})
+            CREATE(:Student {studentId:$m+'-s'+toString(n),push_tag:$m})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$m,tenant_id:$m,push_tag:$m})-[:ENROLLED_IN]->(sec)")
+            .param("a",a.clone()).param("m",m.clone())).await?;
+        let students: Vec<_> = (10..=74).map(s).collect();
+        let quiz: Notice = serde_json::from_value(json!({"kind":"assessment.published","ref":"quiz-1","classId":a,"courseId":"math","studentIds":students}))?;
+        assert!(quiz.valid());
+        assert!(repository::outside_class(&graph, &a, &m, &m, &students).await?.is_empty());
+        let audience = repository::recipients(&graph, &a, &m, &m, Some(&students), quiz.kind.category()).await?;
+        assert_eq!(audience.len(), 65);
+        let key = format!("{m}|{}", quiz.fact());
+        let claim = || repository::claim(&graph, &key, "assessment.published", &a, &m, &m, "2026-11-21", 20, 65);
+        assert!(matches!(claim().await?, Claim::Fresh));
+        calls.lock().unwrap().clear();
+        fan_out(state.clone(), m.clone(), key.clone(), quiz, audience, false).await;
+        assert!(matches!(claim().await?, Claim::Duplicate));
+        let sent = calls.lock().unwrap();
+        assert_eq!(sent.len(), 65);
+        for n in 10..=74 {
+            assert!(sent.iter().any(|(_, body)| body == &json!({"recipientId":format!("student:{}", u(n)),"title":"New quiz","body":"You have a new quiz or test.","url":format!("/tests?assessment=quiz-1&class_id={a}"),"tenantId":m})));
+        }
         Ok(())
     }
     .await;

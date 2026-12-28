@@ -99,7 +99,14 @@ pub fn rows(kind: Kind, records: Vec<(usize, Vec<String>)>) -> Result<Vec<Row>, 
         .map(|(line, cells)| Row {
             line,
             values: if cells.len() == names.len() {
-                names.iter().zip(cells).filter(|(_, v)| !v.trim().is_empty()).map(|(n, v)| (*n, v.trim().to_owned())).collect()
+                names.iter().zip(cells).filter(|(_, v)| !v.trim().is_empty()).map(|(n, v)| {
+                    let value = if *n == "fullName" && matches!(kind, Kind::Students) && name(v.trim()) {
+                        v.split_whitespace().collect::<Vec<_>>().join(" ")
+                    } else {
+                        v.trim().to_owned()
+                    };
+                    (*n, value)
+                }).collect()
             } else {
                 // Marks the row; `check` reports it.
                 BTreeMap::from([("", String::new())])

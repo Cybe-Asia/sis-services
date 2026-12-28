@@ -5,7 +5,9 @@ use super::super::weights::{
 };
 use super::{audit, conflict, get, guard, one, rows, unavailable, Failure, Writer};
 use crate::school_portal::staff_capability;
+use crate::tenant_registry::region::{day_start_ms, Zone, ZoneOf};
 use axum::http::StatusCode;
+use chrono::NaiveDate;
 use neo4rs::{query, Graph, Row};
 use serde_json::{json, Value};
 
@@ -13,7 +15,18 @@ pub(crate) const LIST: &str = "MATCH(w:AcademicGradeWeights {school_id:$school,t
 pub(crate) const CURRENT: &str = "MATCH(w:AcademicGradeWeights {key:$key}) RETURN w.version AS version,w.status AS status,w.payload AS payload";
 pub(crate) const IN_PLAN: &str = "OPTIONAL MATCH(p:AcademicSubjectPlan {key:$plan}) RETURN coalesce($subject IN p.active_subjects,false) AS ok";
 pub(crate) const SAVE: &str = "MERGE(w:AcademicGradeWeights {key:$key}) ON CREATE SET w.tenant_id=$tenant,w.school_id=$school,w.academic_year=$year,w.scope=$scope,w.grade=$grade,w.subject=$subject,w.term=$term,w.version=0,w.created_at=datetime() SET w.version=w.version+1,w.grade_code=coalesce(w.grade_code,$grade_code),w.academic_year_code=coalesce(w.academic_year_code,$year_code),w.status=$status,w.payload=$payload,w.updated_by=$actor,w.updated_at=datetime() RETURN w.version AS version,toString(w.updated_at) AS updated";
-pub(crate) const SECTION: &str = "MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) WITH collect(sec) AS found WHERE size(found)=1 RETURN coalesce(found[0].academic_year,'') AS year,coalesce(found[0].year_group,'') AS grade";
+// Select the academic year, audience and school clock in one snapshot. Kind lives inside the
+// canonical calendar payload. Never use the name or month to infer a semester.
+pub(crate) const SECTION: &str = "MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant})
+    WITH collect(sec) AS found WHERE size(found)=1
+    WITH found[0] AS sec
+    OPTIONAL MATCH (r:EducationCalendarEntry {tenant_id:$tenant,school_id:$school,academic_year:sec.academic_year,status:'published'})
+    WHERE r.audience='school' OR (r.audience='sections' AND $section IN r.section_ids)
+    WITH sec, collect(r.payload)[..1001] AS calendar
+    OPTIONAL MATCH (sch:School {tenant_id:$tenant,school_id:$school})
+    OPTIONAL MATCH (t:Tenant {tenant_id:$tenant})
+    RETURN coalesce(sec.academic_year,'') AS year, coalesce(sec.year_group,'') AS grade,
+           calendar, sch.time_zone AS own, t.region AS region";
 pub(crate) const ACTIVE_SETS: &str = "MATCH(w:AcademicGradeWeights {status:'active'}) WHERE w.key IN [$subject_key,$school_key] RETURN w.key AS key,w.version AS version,w.payload AS payload";
 
 fn set_of(payload: &str) -> Result<WeightSet, Failure> {
@@ -231,8 +244,32 @@ pub async fn for_section(
     )
     .await?;
     let not_found = || super::refuse(StatusCode::NOT_FOUND, "NOT_FOUND", json!({}));
-    let r = found.first().ok_or_else(not_found)?;
-    let (year, grade): (String, String) = (get(r, "year")?, get(r, "grade")?);
+    let r = found.into_iter().next().ok_or_else(not_found)?;
+    let (year, grade): (String, String) = (get(&r, "year")?, get(&r, "grade")?);
+    let calendar: Vec<String> = get(&r, "calendar")?;
+    let zone = ZoneOf::from_row(Some(r));
+    if calendar.len() > 1000 {
+        return Err(unavailable(()));
+    }
+    let mut periods = Vec::new();
+    for payload in calendar {
+        let event: crate::education_calendar::model::Entry =
+            serde_json::from_str(&payload).map_err(unavailable)?;
+        if event.kind != "semester" {
+            continue;
+        }
+        if !event.valid()
+            || event.school_id != school
+            || event.tenant_id != tenant
+            || event.academic_year != year
+            || !(event.audience == "school" || event.section_ids.iter().any(|id| id == section))
+        {
+            return Err(unavailable(()));
+        }
+        let date = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(unavailable);
+        periods.push((date(&event.start_date)?, date(&event.end_date)?));
+    }
+    let window = term_window(periods, zone, term)?;
     if year.is_empty() {
         return Err(not_found());
     }
@@ -274,6 +311,7 @@ pub async fn for_section(
         "tenantId": tenant,
         "sectionId": section,
         "academicYear": year,
+        "termWindow": window,
         "grade": grade,
         "subject": subject,
         "term": term,
@@ -282,4 +320,114 @@ pub async fn for_section(
         "weights": set.weights,
         "passMark": set.pass_mark,
     }))
+}
+
+/// Calendar days are inclusive. Return a half-open interval of instants in the school's time
+/// zone. An unconfigured legacy school retains its old weights. Ambiguous calendars cannot
+/// be used for a published grade.
+fn term_window(
+    mut periods: Vec<(NaiveDate, NaiveDate)>,
+    zone: Zone,
+    term: &str,
+) -> Result<Option<Value>, Failure> {
+    if periods.is_empty() {
+        return Ok(None);
+    }
+    periods.sort_unstable();
+    let [first, second] = periods.as_slice() else {
+        return Err(unavailable(()));
+    };
+    if first.1 >= second.0 {
+        return Err(unavailable(()));
+    }
+    let &(start, end) = match term {
+        "semester_1" => first,
+        "semester_2" => second,
+        _ => return Err(unavailable(())),
+    };
+    let exclusive = end.succ_opt().ok_or_else(|| unavailable(()))?;
+    Ok(Some(json!({
+        "startMs": day_start_ms(zone, start),
+        "endExclusiveMs": day_start_ms(zone, exclusive),
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tenant_registry::region::JAKARTA;
+
+    #[test]
+    fn uses_published_periods_in_calendar_order_and_includes_the_last_local_day() {
+        let date = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let first = (date(1, 5), date(5, 22));
+        let second = (date(7, 8), date(11, 23));
+        let range = term_window(vec![second, first], JAKARTA, "semester_1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(range["startMs"], day_start_ms(JAKARTA, first.0));
+        assert_eq!(range["endExclusiveMs"], day_start_ms(JAKARTA, date(5, 23)));
+        let range = term_window(vec![second, first], JAKARTA, "semester_2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(range["startMs"], day_start_ms(JAKARTA, second.0));
+        assert!(term_window(vec![first], JAKARTA, "semester_1").is_err());
+        assert!(term_window(vec![first, first], JAKARTA, "semester_1").is_err());
+        assert!(term_window(vec![], JAKARTA, "semester_1")
+            .unwrap()
+            .is_none());
+    }
+    #[tokio::test]
+    #[ignore = "dedicated disposable loopback SIS graph"]
+    async fn calendar_section_reads_only_published_matching_semesters() {
+        let uri = std::env::var("SIS_STUDENT_TEST_NEO4J_URI").unwrap();
+        assert_eq!(uri, "bolt://127.0.0.1:3385");
+        let graph = Graph::new(
+            uri,
+            "neo4j",
+            std::env::var("SIS_STUDENT_TEST_NEO4J_PASSWORD").unwrap(),
+        )
+        .await
+        .unwrap();
+        let scope = format!("term-{}", uuid::Uuid::new_v4());
+        let period = |id: &str, start: &str, end: &str| {
+            json!({
+                "id": id, "schoolId": scope, "tenantId": scope, "academicYear": "2026",
+                "kind": "semester", "title": id, "description": "", "startDate": start,
+                "endDate": end, "audience": "sections", "sectionIds": ["7A"]
+            })
+            .to_string()
+        };
+        graph.run(query("CREATE (:School {school_id:$s,tenant_id:$s,time_zone:'Asia/Singapore',test_tag:$s})
+            CREATE (:Section {section_id:'7A',tenant_id:$s,school_id:$s,academic_year:'2026',test_tag:$s})
+            CREATE (:StaffMember {id:$s,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$s],tenantIds:[$s],test_tag:$s})
+            WITH 1 AS tmp UNWIND [[$second,'published','7A'],[$first,'published','7A'],['{}','draft','7A'],['{}','published','7B']] AS e
+            CREATE (:EducationCalendarEntry {tenant_id:$s,school_id:$s,academic_year:'2026',status:e[1],payload:e[0],
+                audience:'sections',section_ids:[e[2]],test_tag:$s})")
+            .param("s",scope.clone())
+            .param("first",period("one","2026-01-01","2026-06-30"))
+            .param("second",period("two","2026-07-01","2026-12-31"))).await.unwrap();
+        let result = for_section(&graph, &scope, &scope, &scope, "7A", "math", "semester_1").await;
+        let refused =
+            for_section(&graph, "other", &scope, &scope, "7A", "math", "semester_1").await;
+        graph
+            .run(query("MATCH(n {test_tag:$s}) DETACH DELETE n").param("s", scope))
+            .await
+            .unwrap();
+        let data = result.unwrap();
+        assert!(refused.is_err());
+        let midnight = |month| {
+            NaiveDate::from_ymd_opt(2026, month, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis()
+                - 8 * 3_600_000
+        };
+        assert_eq!(
+            data["termWindow"],
+            json!({"startMs":midnight(1),"endExclusiveMs":midnight(7)})
+        );
+    }
 }

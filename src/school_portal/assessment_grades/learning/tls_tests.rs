@@ -76,6 +76,7 @@ async fn private_ca_https_success_hostname_failure_and_no_redirect() {
         attempt_id: "attempt".into(),
         attempt_revision: 1,
         term: "Term 1".into(),
+        correction_reason: None,
     };
     let mut headers = HeaderMap::new();
     headers.insert(

@@ -1,5 +1,6 @@
 use super::super::{auth::Teacher, model::*};
 use super::{teacher_query, values, Error, ENROLLED};
+use crate::repositories::sis_repository::ATTENDANCE_PERIOD;
 use axum::http::HeaderMap;
 use neo4rs::{Graph, Query};
 use serde_json::{json, Value};
@@ -55,7 +56,7 @@ pub async fn classroom(
     }
     // Full Growth reports include homeroom notes and large portfolios. They
     // belong to the selected-child report read, not a subject Teacher roster.
-    let mut records=values(graph,teacher_query(member,"MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE NOT coalesce(r.kind,'') IN ['growth','announcement'] RETURN r.payload AS payload ORDER BY r.created_at DESC LIMIT 101",Some(section),false,false)).await?;
+    let mut records=values(graph,teacher_query(member,"MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE r.superseded_by IS NULL AND NOT coalesce(r.kind,'') IN ['growth','announcement'] RETURN r.payload AS payload ORDER BY r.created_at DESC LIMIT 101",Some(section),false,false)).await?;
     let records_have_more = records.len() > 100;
     records.truncate(100);
     // Announcements are served apart from `records`, so a client that predates them keeps reading
@@ -130,7 +131,15 @@ async fn attendance_write(
     input: &RollCall,
     live: Option<(&crate::config::config::AppConfig, &HeaderMap)>,
 ) -> Result<bool, Error> {
-    let scope=format!("{ENROLLED} WITH t,sec,collect(DISTINCT s.studentId) AS roster WHERE all(id IN $ids WHERE id IN roster) UNWIND range(0,size($ids)-1) AS i MATCH(s:Student {{studentId:$ids[i]}}) MERGE(a:AttendanceRecord {{section_id:sec.section_id,applicant_student_id:s.studentId,date:$date}}) ON CREATE SET a.record_id='ATT-'+randomUUID() SET a.status=$statuses[i],a.arrived_at=$arrived[i],a.dismissed_at=$dismissed[i],a.notes=$notes[i],a.recorded_at=datetime(),a.recorded_by=t.id MERGE(s)-[:HAS_ATTENDANCE]->(a) WITH DISTINCT t,sec CREATE(:SchoolPortalAudit {{id:$audit,actor_id:t.id,actor_role:$actor_role,school_id:sec.school_id,tenant_id:sec.tenant_id,section_id:sec.section_id,kind:'attendance',date:$date,created_at:datetime()}}) RETURN true AS saved");
+    // Filter the roster before checking the complete batch. One out-of-period student
+    // cancels the entire write, including its school portal audit.
+    let scope = format!(
+        "{ENROLLED} WHERE s.studentId IN $ids WITH t,sec,s,e,$date AS attendanceDay {ATTENDANCE_PERIOD} \
+         WITH t,sec,collect(DISTINCT s) AS roster \
+         WHERE size(roster) = size($ids) AND all(id IN $ids WHERE any(student IN roster WHERE student.studentId=id)) \
+         UNWIND range(0,size($ids)-1) AS i \
+         WITH t,sec,i,head([student IN roster WHERE student.studentId=$ids[i]]) AS s \
+         MERGE(a:AttendanceRecord {{section_id:sec.section_id,applicant_student_id:s.studentId,date:$date}}) ON CREATE SET a.record_id='ATT-'+randomUUID() SET a.status=$statuses[i],a.arrived_at=$arrived[i],a.dismissed_at=$dismissed[i],a.notes=$notes[i],a.recorded_at=datetime(),a.recorded_by=t.id MERGE(s)-[:HAS_ATTENDANCE]->(a) WITH DISTINCT t,sec CREATE(:SchoolPortalAudit {{id:$audit,actor_id:t.id,actor_role:$actor_role,school_id:sec.school_id,tenant_id:sec.tenant_id,section_id:sec.section_id,kind:'attendance',date:$date,created_at:datetime()}}) RETURN true AS saved");
     let q = teacher_query(member, &scope, Some(section), true, true)
         .param(
             "ids",

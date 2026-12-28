@@ -47,6 +47,7 @@ impl Batch {
                     .all(|id| identifier(id))
                     && seen.insert((&c.course_id, &c.assessment_id, &c.attempt_id))
                     && c.path(&self.class_id, false).len() <= MAX_URL_BYTES
+                    && (!c.parent_visible || c.path(&self.class_id, true).len() <= MAX_URL_BYTES)
             })
     }
 }
@@ -61,7 +62,7 @@ impl Correction {
             ..
         } = self;
         if parent {
-            format!("/parent#tab=growth&student_id={student_id}&course={course_id}&assessment={assessment_id}")
+            format!("/parent#tab=growth&student_id={student_id}&course={course_id}&assessment={assessment_id}&attempt={attempt_id}")
         } else {
             format!("/quiz?class_id={class}&course={course_id}&assessment={assessment_id}&attempt={attempt_id}")
         }
@@ -190,6 +191,7 @@ fn deliveries(
                         &c.student_id,
                         &c.course_id,
                         &c.assessment_id,
+                        &c.attempt_id,
                     )))
             {
                 continue;

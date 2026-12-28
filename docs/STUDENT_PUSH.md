@@ -40,7 +40,7 @@ Header: the Teacher's or Owner's own bearer, as Learning already forwards it to 
 
 ```json
 {"kind":"assignment.published","ref":"<assignment id>","classId":"<section id>"}
-{"kind":"assessment.published","ref":"<assessment id>","classId":"<section id>"}
+{"kind":"assessment.published","ref":"<assessment id>","courseId":"<course id>","classId":"<section id>"}
 {"kind":"report_card.published","ref":"<publication id>","classId":"<section id>","studentIds":["<Student.studentId>"]}
 {"kind":"live_class.started","ref":"<live session id>","classId":"<section id>"}
 {"kind":"content.updated","ref":"<course id>@<YYYYMMDDHH WIB>","classId":"<section id>"}
@@ -55,7 +55,10 @@ an identifier, `@`, then exactly 10 digits. The app checks its content manifest 
 `202 {"data":{"recipients":N,"duplicate":false}}`; the push runs after the answer.
 
 - The caller must pass `class_actor` for the class (homeroom, teaching grant, or Owner scope) with role Teacher or
-  Owner. Students and Parents get 403. Every `studentIds` entry (1–60, unique) must be enrolled in the class, else 403.
+  Owner. Students and Parents get 403. Every named student must be enrolled in the class, else 403. An assessment notice may name 1–1000
+  unique students in a single request (the class recipient limit). Other notices keep the limit of 60.
+  The optional `courseId` on assessments scopes deduplication to the module and stays off lock screens.
+  Update SIS before Learning. Legacy senders without a course retain their prior claim key.
 - Recipients: Student accounts with an `ACTIVE` binding to an active enrolment in the class. A Student is pushed only
   when `student_notifications` is on and the kind's category is on (`assignments` for assignments and quizzes,
   `grades` for report cards, `learning_reminders` for a live class and updated lessons; same rule as `StudentNotificationCategories::stored`).
@@ -64,10 +67,13 @@ an identifier, `@`, then exactly 10 digits. The app checks its content manifest 
 - At most 20 new facts per class per day (Asia/Jakarta): 429 `RATE_LIMITED`.
 - 21:00–06:00 WIB: the claim is recorded and nobody is pushed (skipped, not delayed).
 - Lock screen text is fixed by kind and `student_locale` (`id…` Indonesian, otherwise English), never a title,
-  name, subject or score. `url`: `/lessons?assignment=<ref>`, `/tests?assessment=<ref>`, `/report-cards`,
+  name, subject or score. The supported paths are `/lessons?assignment=<ref>`, `/tests?assessment=<ref>&class_id=<section id>`, `/report-cards`,
   `/lessons?mode=live&session=<ref>` (a live class: "Kelas live dimulai" / "Live class started"), `/lessons` (updated
   lessons: "Materi diperbarui" / "Gurumu memperbarui materi. Buka app supaya materi di tablet ikut terbaru.", en
   "Lessons updated" / "Your teacher updated your lessons. Open the app to get the latest.").
+- Assessment links open the list for the named class after checking the Student's current enrolments.
+  A Student who has left that class sees no papers for it. Older `/tests?assessment=<ref>` links open
+  the default class. Opening the list never starts a timed attempt.
 - Outcome on the claim: `status sending→sent`, `recipients`, `pushed`, `push_failed`, `skipped`.
 
 Errors use `{"error":{"code":…}}`: 400 `INVALID_INPUT`, 401 `UNAUTHORIZED`, 403 `FORBIDDEN`, 429 `RATE_LIMITED`,

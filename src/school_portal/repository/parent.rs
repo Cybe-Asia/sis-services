@@ -1,5 +1,6 @@
 use super::super::model::{NotificationCategories, ParentPreferences, PublishedRecord, Rsvp};
 use super::{parent_write_prefix, Error, PARENT, PARENT_SECTION};
+use crate::repositories::sis_repository::{ATTENDANCE_PERIOD, PARENT_ATTENDANCE};
 use neo4rs::{query, Graph};
 use serde_json::{json, Value};
 pub async fn parent_snapshot(graph: &Graph, sub: &str) -> Result<Value, Error> {
@@ -15,7 +16,7 @@ pub async fn parent_snapshot(graph: &Graph, sub: &str) -> Result<Value, Error> {
     }
     let mut published = vec![];
     for kind in ["event", "project", "grade", "report"] {
-        let mut records=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE (r.student_id='' OR r.student_id=s.studentId) AND r.kind=$kind OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) WHERE coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response ORDER BY created DESC LIMIT 100")).param("sub",sub).param("kind",kind)).await?;
+        let mut records=graph.execute(query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} MATCH(r:SchoolPublishedRecord)-[:FOR_SECTION]->(sec) WHERE r.superseded_by IS NULL AND (r.student_id='' OR r.student_id=s.studentId) AND r.kind=$kind OPTIONAL MATCH(reply:SchoolRsvp {{key:u.id+'|'+s.studentId+'|'+r.key}}) WHERE coalesce(reply.tenant_id,'TENANT-001')=sec.tenant_id RETURN DISTINCT s.studentId AS student,r.payload AS payload,toString(r.created_at) AS created,reply.response AS response ORDER BY created DESC LIMIT 100")).param("sub",sub).param("kind",kind)).await?;
         while let Some(r) = records.next().await? {
             let raw: String = r.get("payload")?;
             published.push(json!({"studentId":r.get::<String>("student")?,"content":serde_json::from_str::<Value>(&raw)?,"createdAt":r.get::<String>("created")?,"response":r.get::<String>("response").ok()}));
@@ -31,7 +32,12 @@ pub async fn parent_snapshot(graph: &Graph, sub: &str) -> Result<Value, Error> {
     }
     let education_calendar = crate::education_calendar::repository::published(graph, query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} {} RETURN DISTINCT r.payload AS payload,r.version AS version,s.studentId AS student,r.start_date AS calendar_start,r.id AS calendar_id ORDER BY calendar_start,calendar_id,student LIMIT 101", crate::education_calendar::repository::PUBLISHED)).param("sub",sub)).await?;
     let class_meetings=crate::learning_access::timetable::reads::published(graph,query(&format!("{PARENT} WITH DISTINCT u,s {PARENT_SECTION} {} RETURN DISTINCT m.payload AS payload,s.studentId AS student,m.starts_at AS starts,m.id AS id ORDER BY starts,id,student LIMIT 201",crate::learning_access::timetable::reads::PUBLISHED)).param("sub",sub)).await?;
-    let mut arrivals=graph.execute(query(&format!("{PARENT} WITH DISTINCT s {PARENT_SECTION} MATCH(a:AttendanceRecord {{section_id:sec.section_id,applicant_student_id:s.studentId}}) RETURN DISTINCT s.studentId AS student,a.date AS date,a.arrived_at AS arrived,a.dismissed_at AS dismissed ORDER BY date DESC LIMIT 1000")).param("sub",sub)).await?;
+    let mut arrivals = graph.execute(query(&format!(
+        "{PARENT} WITH DISTINCT s {PARENT_SECTION} WITH DISTINCT s {PARENT_ATTENDANCE} \
+         WITH DISTINCT s,e,sec,r,r.date AS attendanceDay {ATTENDANCE_PERIOD} \
+         RETURN DISTINCT s.studentId AS student,r.date AS date,r.arrived_at AS arrived,r.dismissed_at AS dismissed \
+         ORDER BY date DESC LIMIT 1000"
+    )).param("sub",sub)).await?;
     let mut attendance = vec![];
     while let Some(r) = arrivals.next().await? {
         attendance.push(json!({"studentId":r.get::<String>("student")?,"date":r.get::<String>("date")?,"arrivedAt":r.get::<String>("arrived").ok().filter(|s|!s.is_empty()),"dismissedAt":r.get::<String>("dismissed").ok().filter(|s|!s.is_empty())}));

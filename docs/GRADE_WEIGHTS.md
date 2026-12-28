@@ -83,4 +83,17 @@ the school default.
 
 ## Rollback
 
-Additive: an older SIS ignores the records, and Learning then shows the gradebook without a final grade.
+Deploy SIS with semester dates before updating Learning. A response without semester dates cannot establish which submissions count.
+
+### Semester dates for Learning
+
+The section response also returns `termWindow` with `startMs` (inclusive) and `endExclusiveMs` in UTC milliseconds.
+The school calendar supplies two published semester entries for the section and academic year. SIS orders them
+by start date and includes each final day using the school time zone. A school without published semesters
+receives `null` for existing readers of the weights. Learning requires a valid window for semester gradebooks,
+chapter aggregates, exports and new report cards. Missing, incomplete or overlapping periods block these reads
+until the school publishes both semesters. Previously published snapshots are independent of that calendar.
+
+Learning filters assessment hand-ins and the last recorded submission of each assignment before choosing a
+retake, computing weighted grades and composing report cards. An undated submission
+cannot establish that work belongs to the requested semester.

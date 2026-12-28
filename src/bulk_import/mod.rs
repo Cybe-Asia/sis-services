@@ -41,13 +41,31 @@ async fn access(state: &AppState, h: &HeaderMap, tenant: &str) -> Result<(AdminA
     Ok((actor, status, schools))
 }
 
-/// The duplicate key of a row within one file.
-fn identity(kind: Kind, row: &Row) -> Option<String> {
-    let key = |cols: &[&str]| cols.iter().map(|c| row.get(c).unwrap_or("").to_lowercase()).collect::<Vec<_>>().join("\u{1f}");
-    match kind {
-        Kind::Classes => Some(key(&["schoolId", "name", "academicYear"])),
-        Kind::Students => row.get("nisn").map(str::to_owned),
-        Kind::Guardians => None,
+/// A shared name and birthday need review if either student lacks a NISN.
+/// Two different, present NISNs disambiguate namesakes in either row order.
+#[derive(Default)]
+struct SeenRows {
+    numbers: BTreeSet<String>,
+    classes: BTreeSet<[String; 3]>,
+    names: BTreeMap<[String; 3], bool>,
+}
+
+impl SeenRows {
+    fn duplicate(&mut self, kind: Kind, row: &Row) -> bool {
+        let key = |cols: [&str; 3]| cols.map(|col| row.text(col).to_lowercase());
+        match kind {
+            Kind::Classes => !self.classes.insert(key(["schoolId", "name", "academicYear"])),
+            Kind::Students => {
+                let number = row.get("nisn");
+                let repeated = number.is_some_and(|id| !self.numbers.insert(id.to_owned()));
+                let name = key(["schoolId", "fullName", "dateOfBirth"]);
+                let missing = number.is_none();
+                let ambiguous = self.names.get(&name).is_some_and(|prior| *prior || missing);
+                self.names.insert(name, ambiguous || missing);
+                repeated || ambiguous
+            }
+            Kind::Guardians => false,
+        }
     }
 }
 
@@ -62,7 +80,7 @@ async fn validate(state: &AppState, kind: Kind, tenant: &str, schools: &[String]
     let records = csv::parse(text).map_err(|line| file(error(line, None, "UNCLOSED_QUOTE")))?;
     let rows = model::rows(kind, records).map_err(file)?;
     let mut errors = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = SeenRows::default();
     for row in &rows {
         let found = model::check(kind, row, tenant);
         let clean = found.is_empty();
@@ -70,13 +88,13 @@ async fn validate(state: &AppState, kind: Kind, tenant: &str, schools: &[String]
         if clean && row.get("schoolId").is_some_and(|s| !schools.iter().any(|mine| mine == s)) {
             errors.push(error(row.line, Some("schoolId"), "SCHOOL_NOT_ALLOWED"));
         }
-        if identity(kind, row).is_some_and(|key| !seen.insert(key)) {
+        if seen.duplicate(kind, row) {
             errors.push(error(row.line, None, "DUPLICATE_ROW"));
         }
     }
     let failed: BTreeSet<usize> = errors.iter().map(|e| e.line).collect();
     let pending: Vec<&Row> = rows.iter().filter(|r| !failed.contains(&r.line)).collect();
-    let found = repository::references(&state.graph, kind, tenant, &pending).await?;
+    let found = repository::references(&state.graph, kind, tenant, schools, &pending).await?;
     errors.extend(found.errors);
     // A Student of a school the caller does not manage is as unknown as one of another tenant.
     let mut children = BTreeMap::new();
@@ -114,9 +132,11 @@ async fn post_import(
     if key.as_deref().is_some_and(|k| k.len() > 128 || !crate::school_portal::model::identifier(k)) || (!body.dry_run && key.is_none()) {
         return Err(invalid());
     }
+    use sha2::{Digest, Sha256};
+    let fingerprint = Sha256::digest(body.csv.as_bytes()).to_vec();
     // A retried commit answers the first one's record: its rows would now fail as duplicates.
     if let (false, Some(k)) = (body.dry_run, key.as_deref()) {
-        if let Some(record) = repository::earlier(&state.graph, &tenant, k, &schools).await? {
+        if let Some(record) = repository::earlier(&state.graph, &tenant, k, &schools, kind, &actor.staff, &fingerprint).await? {
             return Ok(Json(json!({"data": record, "replayed": true})));
         }
     }
@@ -124,7 +144,14 @@ async fn post_import(
     let total = checked.rows.len();
     if body.dry_run {
         let failed = checked.errors.iter().map(|e| e.line).collect::<BTreeSet<_>>().len();
-        return Ok(Json(json!({"data": {"kind": kind.as_str(), "dryRun": true, "total": total, "valid": total - failed, "errors": checked.errors}})));
+        let mut data = json!({"kind": kind.as_str(), "dryRun": true, "total": total, "valid": total - failed, "errors": checked.errors});
+        if matches!(kind, Kind::Guardians) {
+            // Only children in this caller's approved school scope. Never return contact details.
+            data["guardianRows"] = Value::Array(checked.children.iter().map(|(line, child)| json!({
+                "line": line, "studentId": child.student_id, "sectionId": child.section_id, "remaining": child.remaining
+            })).collect());
+        }
+        return Ok(Json(json!({"data": data})));
     }
     if !matches!(status.as_str(), "trial" | "active") {
         return Err(refuse(StatusCode::CONFLICT, "TENANT_NOT_ACTIVE", json!({})));
@@ -140,11 +167,11 @@ async fn post_import(
     let touched: Vec<String> = touched.into_iter().collect();
     let by = (actor.staff.as_str(), actor.subject.as_str());
     let key = key.unwrap_or_default();
-    if let Some(earlier) = repository::claim(&state.graph, &tenant, &key, kind, &id, by, &touched).await? {
+    if let Some(earlier) = repository::claim(&state.graph, &tenant, &key, kind, &id, by, &touched, &fingerprint).await? {
         return Ok(Json(json!({"data": earlier, "replayed": true})));
     }
     let (created, errors) = commit(&state, &actor, kind, &tenant, &id, &checked).await;
-    repository::finish(&state.graph, &id, total, created.len(), &errors).await?;
+    repository::finish(&state.graph, &id, total, &created, &errors).await?;
     let mut record = repository::one(&state.graph, &tenant, &id, None).await?.ok_or_else(|| unavailable(()))?;
     record["createdIds"] = json!(created);
     Ok(Json(json!({"data": record})))
@@ -158,6 +185,7 @@ fn code(e: RepositoryError) -> &'static str {
             "INVALID_INPUT" => "INVALID_VALUE",
             "CLASS_NOT_OPEN" => "CLASS_NOT_FOUND",
             "NISN_IN_USE" => "NISN_IN_USE",
+            "DUPLICATE_ROW" => "DUPLICATE_ROW",
             _ => "WRITE_FAILED",
         },
     }

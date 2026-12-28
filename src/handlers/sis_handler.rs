@@ -98,6 +98,15 @@ pub async fn admin_list_sections_handler(
 pub struct AdminSectionDetailResponse {
     pub section: Section,
     pub members: Vec<sis_repository::SectionMemberRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<sis_repository::PlacementCandidate>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionOptions {
+    #[serde(default)]
+    include_candidates: bool,
 }
 
 #[utoipa::path(
@@ -114,6 +123,7 @@ pub async fn admin_section_detail_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(section_id): Path<String>,
+    Query(options): Query<SectionOptions>,
 ) -> (StatusCode, Json<ApiResponse<AdminSectionDetailResponse>>) {
     let admin = match require_staff(&state, &headers).await {
         Ok(actor) => actor,
@@ -135,9 +145,16 @@ pub async fn admin_section_detail_handler(
             Ok(members) => members,
             Err(e) => return academic_failure(e),
         };
+    // Missing candidates signal a failed or unauthorized lookup, distinct from an empty list.
+    let candidates = if options.include_candidates {
+        sis_repository::placement_candidates(&state.graph, &admin, &section_id).await.ok()
+    } else {
+        None
+    };
     (
         StatusCode::OK,
         Json(ApiResponse::success(AdminSectionDetailResponse {
+            candidates,
             section,
             members,
         })),

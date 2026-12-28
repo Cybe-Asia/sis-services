@@ -8,6 +8,10 @@ pub(super) const SCHOOL: &str = concat!("MATCH(school:School {school_id:$school,
 // Orphan/foreign/ambiguous enrollment edges cannot expose a child's records.
 pub(super) const CHILD: &str = "e.status='active' AND coalesce(e.student_id,'')<>'' AND coalesce(e.applicant_student_id,s.studentId)=s.studentId AND NOT EXISTS {MATCH(other:EnrolledStudent {applicant_student_id:s.studentId}) WHERE other<>e} AND e.school_id=sec.school_id AND e.tenant_id=sec.tenant_id AND coalesce(e.academic_year,sec.academic_year)=sec.academic_year AND coalesce(e.year_group,sec.year_group)=sec.year_group AND NOT EXISTS {MATCH(other:Student {studentId:s.studentId}) WHERE other<>s} AND NOT EXISTS {MATCH(s)-[:ENROLLED_AS]->(other:EnrolledStudent) WHERE other<>e} AND NOT EXISTS {MATCH(other:Student)-[:ENROLLED_AS]->(e) WHERE other<>s} AND NOT EXISTS {MATCH(other:EnrolledStudent {student_id:e.student_id}) WHERE other<>e} AND NOT EXISTS {MATCH(e)-[:ENROLLED_IN]->(other:Section) WHERE other<>sec}";
 
+pub(super) fn placement_rule() -> String {
+    CHILD.replace("AND NOT EXISTS {MATCH(e)-[:ENROLLED_IN]->(other:Section) WHERE other<>sec}","AND NOT EXISTS {MATCH(e)-[:ENROLLED_IN]->(other:Section) WHERE coalesce(other.school_id,'')<>sec.school_id OR coalesce(other.tenant_id,'')<>sec.tenant_id OR coalesce(other.academic_year,'')<>sec.academic_year OR coalesce(other.year_group,'')<>sec.year_group}")
+}
+
 pub(super) fn forbidden() -> RepositoryError {
     RepositoryError::DbError("FORBIDDEN".into())
 }
@@ -31,8 +35,8 @@ pub(super) const SECTION_MANAGE: &str = "academic.section.manage";
 pub(super) const ENROLMENT_MANAGE: &str = "academic.enrolment.manage";
 /// Admin attendance and grade rosters of a class (sensitive).
 pub(super) const RECORDS_MANAGE: &str = "academic.records.manage";
-/// Reading classes and their members: either of the two.
-pub(super) const CLASS_READ: &[&str] = &[SECTION_MANAGE, ENROLMENT_MANAGE];
+/// Record keepers need class discovery, but no family contact information.
+pub(super) const CLASS_READ: &[&str] = &[SECTION_MANAGE, ENROLMENT_MANAGE, RECORDS_MANAGE];
 /// The schools where `staff` holds any of `capabilities`, read in the transaction. A school
 /// resource asks about that school only; a list without one asks about every school the staff
 /// member belongs to (one tenant only, as the directory allows).
@@ -222,7 +226,7 @@ async fn locked(
             let child = if roster {
                 CHILD.to_string()
             } else {
-                CHILD.replace("AND NOT EXISTS {MATCH(e)-[:ENROLLED_IN]->(other:Section) WHERE other<>sec}","AND NOT EXISTS {MATCH(e)-[:ENROLLED_IN]->(other:Section) WHERE coalesce(other.school_id,'')<>sec.school_id OR coalesce(other.tenant_id,'')<>sec.tenant_id OR coalesce(other.academic_year,'')<>sec.academic_year OR coalesce(other.year_group,'')<>sec.year_group}")
+                placement_rule()
             };
             let roster_match = if roster {
                 "MATCH(e)-[:ENROLLED_IN]->(sec)"
@@ -240,10 +244,13 @@ async fn locked(
             }
         }
     }
-    let result = rows(tx, with_capability(q)).await?;
+    let is_admin = matches!(current.get::<String>("role").as_deref(), Ok("owner" | "school_admin"));
+    let can_contact = is_admin || (capabilities == CLASS_READ && matches!(resource, Resource::Section(_))
+        && !capable_schools(tx, actor, &[SECTION_MANAGE, ENROLMENT_MANAGE], scope.as_ref()).await?.is_empty());
+    let result = rows(tx, with_capability(q).param("contacts", can_contact).param("administrator", is_admin)).await?;
     if action.is_some() {
         if result.len() != 1 {
-            return Err(unavailable());
+            return Err(if result.is_empty() && action.is_some_and(|(name, _)| name.starts_with("transfer.")) { forbidden() } else { unavailable() });
         }
         if let Some((ids, _)) = students {
             let row = &result[0];

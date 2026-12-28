@@ -216,6 +216,7 @@ async fn main() {
         .merge(school_rooms::router())
         .merge(student_biodata::router())
         .merge(bulk_import::router())
+        .merge(repositories::sis_repository::transfers::router())
         .merge(academic_teachers::router())
         .merge(academic_staffing::router())
         .merge(academic_nomenclature::router())

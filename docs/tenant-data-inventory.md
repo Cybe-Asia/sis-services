@@ -30,6 +30,9 @@ Postgres table named in source has no row here. Checked against source on 2026-1
 | `StudentBiodataAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SISEnrollmentAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SISEnrollmentHandover` | yes | `tenant_id` | yes | 4 | Also `school_id`; set when the lock row is created (2026-12-07), older version-0 rows by backfill `docs/tenant-backfill/20261207-tenant-ownership-gaps`. |
+| `SISSectionTransfer` | yes | `tenant_id` | yes | 4 | Previous and new classes, effective time and acting staff. |
+| `SISSchoolTransfer` | yes | `tenant_id` | yes | 4 | Both school approvals, enrollment reference and expiry. |
+| `SISFamilyInvitation` | yes | `tenant_id` | yes | 4 | Auth nominates the guardian, OTP verifies the family, SIS cancels pending invitations at transfer. |
 | `SISEnrolmentPeriod` | yes | `tenant_id` | yes | 4 | Also `school_id`. |
 | `SISEnrolmentHistoryBackfill` | yes | `none — platform` | no — derived | never | Run report of an operator backfill across all tenants (counts, class ids). |
 | `SISAcademicAudit` | yes | `tenant_id` | yes | 4 | Also `school_id`. |

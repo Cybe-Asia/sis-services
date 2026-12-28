@@ -66,7 +66,8 @@ async fn count(g: &Graph, cypher: &str, f: &Fixture) -> i64 {
 async fn imports_stay_inside_the_callers_tenant_and_schools() {
     let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
     assert!(uri.starts_with("127.0.0.1:"), "a disposable local graph only");
-    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    let password = std::env::var("SCHOOL_PORTAL_TEST_PASSWORD").unwrap_or_else(|_| "parent-otp-fixture-password".into());
+    let g = Graph::new(uri, "neo4j", &password).await.unwrap();
     init(&g).await.unwrap();
     let tag = format!("imp{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let f = Fixture { ta: format!("TA-{}", tag[3..].to_uppercase()), tb: format!("TB-{}", tag[3..].to_uppercase()), tag };
@@ -126,10 +127,21 @@ async fn imports_stay_inside_the_callers_tenant_and_schools() {
     let one_student = format!("schoolId,classId,fullName,dateOfBirth,gender,nisn\n{sa},{new_class},Siti Aminah,2013-04-02,female,9900000002\n");
     let done = post(&s, &f, "owner-a", &f.ta, body("students", false, Some("k2"), &one_student)).await.unwrap();
     assert_eq!(done["status"], "completed", "{done}");
+    let retry = post(&s, &f, "owner-a", &f.ta, body("students", false, Some("k2"), &one_student)).await.unwrap();
+    assert_eq!(retry["createdIds"][0]["studentId"], done["createdIds"][0]["studentId"]);
+    let changed = one_student.replace("Siti Aminah", "Other");
+    assert_eq!(post(&s, &f, "owner-a", &f.ta, body("students", false, Some("k2"), &changed)).await.unwrap_err().0, StatusCode::CONFLICT);
     assert_eq!(
         count(&g, "MATCH(s:Student {nisn:'9900000002'})-[:ENROLLED_AS]->(e:EnrolledStudent {status:'active',tenant_id:$ta})-[:ENROLLED_IN]->(:Section {tenant_id:$ta}) WHERE e.student_id STARTS WITH 'STU-' RETURN count(e) AS n", &f).await,
         1
     );
+
+    let similar = format!("schoolId,classId,fullName,dateOfBirth\n{sa},{ca},SITI   Aminah,2013-04-02\n");
+    let dry = post(&s, &f, "owner-a", &f.ta, body("students", true, None, &similar)).await.unwrap();
+    assert_eq!(codes(&dry), vec![(2, "DUPLICATE_ROW".into())]);
+    let within = format!("schoolId,classId,fullName,dateOfBirth\n{sa},{ca},Name  New,2013-04-02\n{sa},{ca},Name New,2013-04-02\n");
+    let dry = post(&s, &f, "owner-a", &f.ta, body("students", true, None, &within)).await.unwrap();
+    assert_eq!(codes(&dry), vec![(3, "DUPLICATE_ROW".into())]);
 
     // The handover's enrolment: same audit row (kind `bulk_import`) and enrolment-history year.
     assert_eq!(
@@ -141,11 +153,19 @@ async fn imports_stay_inside_the_callers_tenant_and_schools() {
     let guardians = format!("studentId,studentNisn,fullName,relationship,phonePrimary,email\n,9900000002,Ibu Siti,mother,0812 1111 2222,ibu@example.test\n{}-child-b,,Ibu B,mother,0812 1111 3333,\n,9900000001,Ayah B,father,0812 1111 4444,\n", f.tag);
     let dry = post(&s, &f, "owner-a", &f.ta, body("guardians", true, None, &guardians)).await.unwrap();
     assert_eq!(codes(&dry), vec![(3, "STUDENT_NOT_FOUND".into()), (4, "STUDENT_NOT_FOUND".into())]);
+    assert_eq!(dry["guardianRows"].as_array().unwrap().len(), 1);
+    assert_eq!(dry["guardianRows"][0]["remaining"], 3);
+    assert_eq!(dry["guardianRows"][0]["sectionId"], new_class);
     let one_guardian = "studentNisn,fullName,relationship,phonePrimary\n9900000002,Ibu Siti,mother,0812 1111 2222\n";
     let done = post(&s, &f, "owner-a", &f.ta, body("guardians", false, Some("k3"), one_guardian)).await.unwrap();
     assert_eq!(done["status"], "completed", "{done}");
     assert_eq!(count(&g, "MATCH(:Student {nisn:'9900000002'})-[:HAS_GUARDIAN]->(g:Guardian {tenant_id:$ta}) RETURN count(g) AS n", &f).await, 1);
     assert_eq!(count(&g, "MATCH(:Student {nisn:'9900000001'})-[:HAS_GUARDIAN]->(g) RETURN count(g) AS n", &f).await, 0);
+
+    let again = post(&s, &f, "owner-a", &f.ta, body("guardians", true, None, one_guardian)).await.unwrap();
+    assert_eq!(codes(&again), vec![(2, "DUPLICATE_ROW".into())]);
+    assert_eq!(again["guardianRows"][0]["remaining"], 2);
+    assert_eq!(again["guardianRows"][0]["sectionId"], new_class);
 
     // Staff are Auth's records: not an import kind here.
     let staff = format!("schoolId,email,fullName,role\n{sa},guru@example.test,Bu Rina,teacher\n");

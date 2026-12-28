@@ -17,6 +17,8 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Lookup {
     pub student_id: String,
+    #[serde(default)]
+    pub include_history: bool,
 }
 
 #[derive(Debug)]
@@ -126,6 +128,10 @@ pub fn email(value: &str) -> bool {
 pub const GENDERS: [&str; 2] = ["male", "female"];
 pub const RELATIONSHIPS: [&str; 3] = ["father", "mother", "guardian"];
 
+pub(crate) fn contact_key(name: &str, phone: &str) -> (String, String) {
+    (name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(), digits(phone))
+}
+
 fn digits(value: &str) -> String {
     value.chars().filter(char::is_ascii_digit).collect()
 }
@@ -168,6 +174,7 @@ impl Change {
             return None;
         }
         let mut ids = BTreeSet::new();
+        let mut contacts = BTreeSet::new();
         let mut guardians = vec![];
         for g in &self.guardians {
             let id = text(&g.id, 64).ok()?;
@@ -179,6 +186,9 @@ impl Change {
             let phone_primary = checked(text(&Some(g.phone_primary.clone()), 32).ok()?, phone).ok()??;
             let phone_secondary = checked(text(&g.phone_secondary, 32).ok()?, phone).ok()?;
             if phone_secondary.as_deref().map(digits) == Some(digits(&phone_primary)) {
+                return None;
+            }
+            if !contacts.insert(contact_key(&g.full_name, &phone_primary)) {
                 return None;
             }
             guardians.push((

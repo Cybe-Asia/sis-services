@@ -8,6 +8,8 @@ pub struct Import {
     pub attempt_id: String,
     pub attempt_revision: u32,
     pub term: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction_reason: Option<String>,
 }
 impl Import {
     pub fn valid(&self) -> bool {
@@ -17,6 +19,10 @@ impl Import {
             && self.attempt_revision > 0
             && (!self.term.trim().is_empty() && self.term.len() <= 128)
             && self.term.trim() == self.term
+            && self.correction_reason.as_ref().is_none_or(|text| {
+                !text.is_empty() && text.trim() == text && text.chars().count() <= 500
+                    && !text.chars().any(char::is_control)
+            })
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -74,7 +80,25 @@ impl Export {
             && self
                 .results_available_at
                 .is_none_or(|v| v <= 4_102_444_800_000)
-            && [
+            && crate::academic_staffing::model::subject_code(&self.subject)
+    }
+
+    pub fn can_replace(&self, prior: &Self, input: &Import) -> bool {
+        input.correction_reason.is_some()
+            && self.attempt_revision > prior.attempt_revision
+            && self.attempt_id == prior.attempt_id
+            && self.assessment_id == prior.assessment_id
+            && self.course_id == prior.course_id
+            && self.subject == prior.subject
+            && self.student_id == prior.student_id
+            && self.class_id == prior.class_id
+            && self.school_id == prior.school_id
+            && self.tenant_id == prior.tenant_id
+            && self.author_id == prior.author_id
+    }
+
+    pub fn legacy_subject(&self) -> bool {
+        [
                 "mathematics",
                 "science",
                 "physics",

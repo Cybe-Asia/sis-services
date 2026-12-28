@@ -25,9 +25,8 @@ their import is an Auth ticket, not a SIS route. Code: `src/bulk_import/`.
 - `kind`: `classes`, `students` or `guardians` (anything else, including `staff`, answers `400 INVALID_INPUT`).
 - `dryRun: true` checks every row and writes nothing.
 - `dryRun: false` needs `idempotencyKey` (1–128 characters of `[A-Za-z0-9_.:-]`, unique per tenant; use one key per
-  file the user confirmed). The same key again answers the first commit's record with `"replayed": true` and writes
-  nothing; a key another administrator used for schools the caller does not cover answers `409
-  IDEMPOTENCY_KEY_USED`. Unknown body fields answer `400 INVALID_INPUT`.
+  file the user confirmed). The same staff account can replay a confirmed file and read the previous receipt with `"replayed": true`.
+  New receipts check the CSV digest, kind and staff identity. Changing these answers `409 IDEMPOTENCY_KEY_USED`. Unknown body fields answer `400 INVALID_INPUT`.
 
 ### CSV
 
@@ -44,6 +43,16 @@ left out. Blank cells are "not given". `line` in errors is the line in the file 
 `studentId` is the Student id SIS shows (`Student.studentId`, also `createdIds[].studentId` of a students import).
 A Student of another tenant, or of a school the caller does not cover, is `STUDENT_NOT_FOUND`.
 
+Student names are compared case-insensitively with repeated spaces collapsed in both
+the preview and the school-serialized write. A suspected duplicate requires review.
+Two distinct nonempty NISNs still distinguish namesakes.
+
+Guardian previews include `guardianRows` for resolved children in the caller's school scope.
+Each entry contains `line`, `studentId`, `sectionId` (null without one active section),
+and `remaining` before the file is applied. These references also accompany duplicate
+and quota errors. No contact details are returned. Edit existing contacts via the
+versioned student profile and recheck the corrected file. The write revalidates the quota.
+
 ### Dry run answer (`200`)
 
 ```json
@@ -53,7 +62,7 @@ A Student of another tenant, or of a school the caller does not cover, is `STUDE
 ```
 
 Row codes: `REQUIRED`, `INVALID_VALUE`, `COLUMN_COUNT` (cell count differs from the header), `DUPLICATE_ROW` (same
-class `schoolId`+`name`+`academicYear` or student `nisn` earlier in the file, case-insensitive),
+class, NISN, name and birthday at the same school if either record has no NISN, or guardian name and primary phone for one child),
 `SCHOOL_NOT_ALLOWED`, `CLASS_EXISTS` (that school already has a class of that name in that academic year),
 `CLASS_NOT_FOUND` (no active class of that id in that school and tenant), `NISN_IN_USE` (NISN is unique across all
 Students), `ONE_STUDENT_REFERENCE`, `STUDENT_NOT_FOUND`, `GUARDIAN_LIMIT` (existing plus imported guardians > 3),
@@ -80,8 +89,8 @@ reported and the others go on. `200`:
 ```
 
 `status`: `completed`, `partial` (some rows failed) or `failed` (none written); `running` only while it runs.
-`createdIds` (this answer only): `classId` for classes, `studentId` + `enrolledStudentId` for students, `studentId`
-for guardians.
+`createdIds` on commit includes `classId` for classes, `studentId` + `enrolledStudentId` for students, `studentId`
+for guardians. Student replays and detail reads also include the CSV line and student ID. The receipt stores no student name or contact information.
 
 ## History
 
@@ -90,7 +99,7 @@ for guardians.
 - `GET /api/v1/sis-service/admin/tenants/{tenantId}/imports/{importId}` — one import with its `errors` (first 200).
   `404 IMPORT_NOT_FOUND` otherwise.
 
-A caller sees the imports that touched at least one school they cover. Dry runs and refused commits are not
+A caller must cover every school in an import to see it. Dry runs and refused commits are not
 recorded.
 
 ## Storage
@@ -105,8 +114,8 @@ finished_at})`. Imported Students, their enrolments and their `SISEnrollmentAudi
 - Staff import is Auth's ticket (Auth owns `StaffMember`; SIS never creates staff).
 - Commits run inside the request (500 rows ≈ one transaction each). A restart mid-way leaves the record `running`;
   retrying with the same key answers that record, so start a new key after checking what was written.
-- A guardian is appended; the import never edits or removes existing guardians. No Parent sign-in account is
-  created or linked.
+- Import appends a guardian contact. An administrator selects a saved guardian for email verification separately.
+  See [student access and transfers](STUDENT_DIRECT_ENTRY.md).
 - `NISN_IN_USE` tells a caller that a NISN exists in some tenant; NISN is a national id and unique across Students.
 
 ## Tests

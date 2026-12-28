@@ -31,6 +31,10 @@ fn unavailable<E>(_: E) -> Failure {
 
 /// More Students than this in one notice is not one class.
 const MAX_STUDENTS: usize = 60;
+// Match the repository's maximum number of recipients in one class.
+// A live quiz registers the entire restricted audience under one publication key.
+const MAX_QUIZ_STUDENTS: usize = 1000;
+const MAX_NOTICE_BYTES: usize = 144 * 1024;
 /// Pushes one class may get from Learning per school day (the school's zone).
 const DAILY_CAP: i64 = 20;
 
@@ -70,10 +74,10 @@ impl Kind {
         }
     }
     /// A Student web path; the app opens the same screen.
-    fn url(self, reference: &str) -> String {
+    fn url(self, reference: &str, class_id: &str) -> String {
         match self {
             Self::Assignment => format!("/lessons?assignment={reference}"),
-            Self::Assessment => format!("/tests?assessment={reference}"),
+            Self::Assessment => format!("/tests?assessment={reference}&class_id={class_id}"),
             Self::ReportCard => "/report-cards".into(),
             Self::LiveStarted => format!("/lessons?mode=live&session={reference}"),
             Self::ContentUpdated => "/lessons".into(),
@@ -108,10 +112,10 @@ impl Kind {
 }
 
 /// Lock screens are not private, and these readers are children: a fixed text in the Student's
-/// language, never a title, a name, a subject or a score. The link carries only an opaque id.
-fn push_payload(r: &Recipient, kind: Kind, reference: &str) -> Value {
+/// language, never a title, a name, a subject or a score. The link carries only validated opaque ids.
+fn push_payload(r: &Recipient, kind: Kind, reference: &str, class_id: &str) -> Value {
     let (title, body) = kind.text(r.locale.starts_with("id"));
-    json!({"recipientId": r.id, "title": title, "body": body, "url": kind.url(reference)})
+    json!({"recipientId": r.id, "title": title, "body": body, "url": kind.url(reference, class_id)})
 }
 
 /// 21:00–06:00 school time: a push is skipped, not delayed; the item is in the app anyway.
@@ -140,10 +144,20 @@ pub struct Notice {
     #[serde(rename = "ref")]
     pub reference: String,
     pub class_id: String,
-    /// Only these Students of the class (a report card); none means the whole class.
+    /// Older publishers sent only the assessment id. New ones distinguish
+    /// papers with the same id in different modules, without changing the device payload.
+    pub course_id: Option<String>,
+    /// Only these students (report cards or a session-only quiz). Omit for the whole class.
     pub student_ids: Option<Vec<String>>,
 }
 impl Notice {
+    fn fact(&self) -> String {
+        match &self.course_id {
+            Some(course) => format!("{course}|{}", self.reference),
+            None => self.reference.clone(),
+        }
+    }
+
     fn valid(&self) -> bool {
         let reference = match self.kind {
             Kind::ContentUpdated => self
@@ -154,11 +168,20 @@ impl Notice {
         };
         reference.is_some_and(|(id, _)| identifier(id))
             && identifier(&self.class_id)
+            && self
+                .course_id
+                .as_ref()
+                .is_none_or(|id| matches!(self.kind, Kind::Assessment) && identifier(id))
             && self.student_ids.as_ref().is_none_or(|ids| {
+                let limit = if matches!(self.kind, Kind::Assessment) {
+                    MAX_QUIZ_STUDENTS
+                } else {
+                    MAX_STUDENTS
+                };
                 let mut unique: Vec<&String> = ids.iter().collect();
                 unique.sort();
                 unique.dedup();
-                (1..=MAX_STUDENTS).contains(&ids.len())
+                (1..=limit).contains(&ids.len())
                     && unique.len() == ids.len()
                     && ids.iter().all(|id| identifier(id))
             })
@@ -213,7 +236,7 @@ async fn notify(
         q.school_id,
         n.kind.slug(),
         n.class_id,
-        n.reference
+        n.fact()
     );
     let claim = repository::claim(
         &s.graph,
@@ -258,7 +281,7 @@ async fn fan_out(s: AppState, tenant: String, key: String, n: Notice, everyone: 
     let wanted = wanted(everyone, quiet);
     let skipped = total - wanted.len() as i64;
     let (pushed, failed) =
-        match school_broadcasts::deliver(&s, &tenant, &wanted, |r| push_payload(r, n.kind, &n.reference))
+        match school_broadcasts::deliver(&s, &tenant, &wanted, |r| push_payload(r, n.kind, &n.reference, &n.class_id))
             .await
         {
             Some(outcome) => outcome,
@@ -406,8 +429,11 @@ pub fn router() -> Router<AppState> {
             "/api/v1/sis-service/learning/owner/student/push-devices",
             post(register).delete(remove),
         )
-        .route("/api/v1/sis-service/learning/student-push", post(notify))
         .layer(axum::extract::DefaultBodyLimit::max(16_384))
+        .route(
+            "/api/v1/sis-service/learning/student-push",
+            post(notify).layer(axum::extract::DefaultBodyLimit::max(MAX_NOTICE_BYTES)),
+        )
         .merge(corrections::routes())
         .layer(axum::middleware::map_response(
             |mut r: axum::response::Response| async move {

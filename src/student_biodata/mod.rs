@@ -74,7 +74,7 @@ async fn read(
         }
         Err(e) => return Err(e),
     };
-    deadline(repository::read_as(&s.graph, &actor, capable, &scope))
+    deadline(repository::profile(&s.graph, &actor, capable, &scope, q.include_history))
         .await?
         .map(|data| Json(json!({"data":data})))
         .ok_or_else(not_found)

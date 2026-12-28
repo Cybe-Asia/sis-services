@@ -98,7 +98,15 @@ fn malformed_values_are_refused() {
 #[test]
 fn at_most_three_guardians_with_distinct_ids() {
     let g = body()["guardians"][0].clone();
-    assert!(clean(with("/guardians", json!([g, g, g]))).is_some());
+    assert!(clean(with("/guardians", json!([g, g]))).is_none());
+    let mut similar = g.clone();
+    similar["phonePrimary"] = json!("08123456789");
+    similar["fullName"] = json!(" BUDI  Santoso ");
+    assert!(clean(with("/guardians", json!([g, similar]))).is_none());
+    let mut other = g.clone();
+    other["fullName"] = json!("Bunga");
+    similar["fullName"] = json!("Siti");
+    assert!(clean(with("/guardians", json!([g, similar, other]))).is_some());
     assert!(clean(with("/guardians", json!([g, g, g, g]))).is_none());
     let mut a = g.clone();
     a["id"] = json!(GUARDIAN_ID);

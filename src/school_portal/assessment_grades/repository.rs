@@ -38,7 +38,8 @@ fn scope(member: &auth::Teacher, section: &str, export: &Export, lock: bool) -> 
     } else {
         "WITH t,sec,s"
     };
-    teacher_query(member,&format!("{ENROLLED} WHERE s.studentId=$student AND sec.school_id=$school AND sec.tenant_id=$tenant {student_lock} RETURN DISTINCT sec.section_id AS section"),Some(section),lock,false)
+    teacher_query(member,&format!("{ENROLLED} WHERE s.studentId=$student AND sec.school_id=$school AND sec.tenant_id=$tenant AND (EXISTS {{ MATCH (plan:AcademicSubjectPlan {{school_id:sec.school_id,tenant_id:sec.tenant_id,academic_year:sec.academic_year}}) WHERE (plan.grade=sec.year_group OR plan.grade_code=sec.grade_code) AND $subject IN plan.active_subjects }} OR ($legacy AND NOT EXISTS {{ MATCH (plan:AcademicSubjectPlan {{school_id:sec.school_id,tenant_id:sec.tenant_id,academic_year:sec.academic_year}}) WHERE plan.grade=sec.year_group OR plan.grade_code=sec.grade_code }})) {student_lock} RETURN DISTINCT sec.section_id AS section"),Some(section),lock,false)
+        .param("subject",export.subject.clone()).param("legacy",export.legacy_subject())
         .param("student",export.student_id.clone()).param("school",export.school_id.clone()).param("tenant",export.tenant_id.clone())
 }
 pub async fn import(
@@ -141,20 +142,55 @@ async fn locked(
         }
     }
     let mut imports=tx.execute(query("MATCH(g:SchoolAssessmentGradeImport {key:$key}) RETURN g.term AS term,g.source AS source,g.payload AS payload").param("key",import_key.clone())).await.map_err(unavailable)?;
-    let grade = if let Some(row) = imports.next(&mut *tx).await.map_err(unavailable)? {
-        if row.get::<String>("term").map_err(unavailable)? != input.term
-            || row.get::<String>("source").map_err(unavailable)? != source
-        {
+    let mut prior = None;
+    let mut replay = None;
+    if let Some(row) = imports.next(&mut *tx).await.map_err(unavailable)? {
+        if row.get::<String>("term").map_err(unavailable)? != input.term {
             return Err(failure(StatusCode::CONFLICT));
         }
-        serde_json::from_str::<Value>(&row.get::<String>("payload").map_err(unavailable)?)
-            .map_err(unavailable)?
+        let previous = row.get::<String>("source").map_err(unavailable)?;
+        if previous == source {
+            replay = Some(serde_json::from_str::<Value>(&row.get::<String>("payload").map_err(unavailable)?)
+                .map_err(unavailable)?);
+        } else {
+            let original: Export = serde_json::from_str(&previous).map_err(unavailable)?;
+            if !export.can_replace(&original, input) {
+                return Err(failure(StatusCode::CONFLICT));
+            }
+            prior = Some(previous);
+        }
+    } else if input.correction_reason.is_some() {
+        return Err(failure(StatusCode::CONFLICT));
+    }
+    let grade = if let Some(existing) = replay {
+        existing
     } else {
         let id = format!("LMS-{}", uuid::Uuid::new_v4());
         let grade = json!({"id":id,"studentId":export.student_id,"subject":export.subject,"term":input.term,"score":f64::from(export.score_minor)/100.,"maximum":f64::from(export.maximum_minor)/100.,"source":export});
         let publication = json!({"kind":"grade","id":id,"student_id":export.student_id,"subject":export.subject,"term":input.term,"score":f64::from(export.score_minor)/100.,"maximum":f64::from(export.maximum_minor)/100.,"source":export});
-        // Manual GradeEntry is deliberately untouched. Published score/provenance
-        // and the attempt receipt are immutable and use their own natural keys.
+        // Preserve the original publication and import with their provenance. Only the
+        // current publication participates in family/teacher reads. Never edit GradeEntry.
+        if let Some(previous) = prior {
+            let mut saved = tx.execute(query(
+                "MATCH (g:SchoolAssessmentGradeImport {key:$key,source:$previous})-[:PUBLISHED_AS]->(r:SchoolPublishedRecord {kind:'grade',student_id:$student})-[:FOR_SECTION]->(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant})
+                 WHERE r.superseded_by IS NULL
+                 SET g.key=$archive, g.original_key=$key, r.superseded_by=$id
+                 CREATE (:SchoolPortalAudit {id:$event,kind:'assessment_grade_correction',actor_id:$actor,actor_role:$role,school_id:$school,tenant_id:$tenant,section_id:$section,previous_record:r.key,replacement:$id,reason:$reason,created_at:datetime()})
+                 RETURN count(g) AS count")
+                .param("previous",previous).param("key",import_key.clone())
+                .param("archive",format!("{import_key}|superseded|{id}"))
+                .param("student",export.student_id.clone()).param("section",section)
+                .param("school",export.school_id.clone()).param("tenant",export.tenant_id.clone())
+                .param("actor",current.staff_member_id.clone()).param("role",current.role())
+                .param("event",format!("grade-correction|{id}")).param("id",id.clone())
+                .param("reason",input.correction_reason.clone().ok_or_else(|| failure(StatusCode::CONFLICT))?))
+                .await.map_err(unavailable)?;
+            let count = saved.next(&mut *tx).await.map_err(unavailable)?
+                .and_then(|row| row.get::<i64>("count").ok());
+            if count != Some(1) {
+                return Err(failure(StatusCode::CONFLICT));
+            }
+        }
         tx.run(query("MATCH(sec:Section {section_id:$section,school_id:$school,tenant_id:$tenant}) CREATE(g:SchoolAssessmentGradeImport {key:$key,term:$term,source:$source,payload:$payload,actor_id:$actor,actor_role:$actor_role,created_at:datetime()}) CREATE(r:SchoolPublishedRecord {key:$record,kind:'grade',student_id:$student,payload:$published,actor_id:$actor,actor_role:$actor_role,created_at:datetime()}) CREATE(r)-[:FOR_SECTION]->(sec) CREATE(g)-[:PUBLISHED_AS]->(r) CREATE(:SchoolPortalAudit {id:$audit,actor_id:$actor,actor_role:$actor_role,school_id:$school,tenant_id:$tenant,section_id:$section,kind:'assessment_grade_import',created_at:datetime()})")
             .param("section",section).param("school",export.school_id.clone()).param("tenant",export.tenant_id.clone()).param("key",import_key.clone()).param("term",input.term.clone()).param("source",source).param("payload",serde_json::to_string(&grade).map_err(unavailable)?).param("actor",current.staff_member_id.clone()).param("actor_role",current.role()).param("record",format!("{section}|grade|{id}")).param("student",export.student_id.clone()).param("published",serde_json::to_string(&publication).map_err(unavailable)?).param("audit",format!("assessment-grade|{id}"))).await.map_err(unavailable)?;
         grade
