@@ -207,7 +207,7 @@
     "src/student_push/corrections/tests.rs": "4d9ea143715b48adffbb23e0a45503b4727fe08d1b5a8bb85b57e52e75d31b06",
     "src/student_push/corrections/worker.rs": "91c2f83d42eba80a283102a75f321b1d1d32d413ee6a452a27c72c69ed1a22e9",
     "src/school_portal/weekly.rs": "159a0867c1034c6fb3c0a6eb551ddad6d6c88f202edad2727c5e3b9fa0105d0b",
-    "src/repositories/sis_repository/attendance_period.cypher": "8d0112953a344ec9055b5202d22f3c7a64fe4101d0dccf7e3f95be87c206a079",
+    "src/repositories/sis_repository/attendance_period.cypher": "4aac515e64541e3c6afed2bd5298b8fc2084a3ff4f1e7694be6ec8ea24a6fc6d",
     "src/repositories/sis_repository/transfers/accept.cypher": "256710933a1e61ba22ee8a48bc633fe64e3b104b0dfe8b02d645abf44fde95fc",
     "src/repositories/sis_repository/transfers/cancel.cypher": "3f7a1709b43d9f9e12e40adb841e087f27ecceae3d7d55d695c998647b531558",
     "src/repositories/sis_repository/transfers/mod.rs": "ecf0d475e35d83e6f08823352b0e27f433fa852475016f6dc443a48b02278435",

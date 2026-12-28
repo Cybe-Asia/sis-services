@@ -210,6 +210,10 @@ attendance_read('returned_excludes_gap','2026-08-15',1)
 attendance_write('returned_cannot_backdate_into_gap','A','2026-08-15',0)
 attendance_write('returned_may_mark_current','A','2026-09-02',1)
 attendance_read('returned_sees_current','2026-09-02',1)
+# Regression: the Admin form sends a null note when marking a new day late.
+metric('admin_late_without_note',1,att,'sum(n)',**{**subject_params,'notes':[None]},date='2026-12-28',statuses=['late'])
+metric('admin_late_persisted',1,"MATCH (a:AttendanceRecord {applicant_student_id:'READY',section_id:'A',date:'2026-12-28',status:'late'}) WHERE a.notes IS NULL RETURN a")
+attendance_read('parent_sees_admin_late','2026-12-28',1)
 arrival=lit(sis('school_portal/repository/parent.rs'),'let mut arrivals = graph.execute(query(&format!(')
 arrival=arrival.replace('{PARENT}',parent.split(' '+const(school,'PARENT_SECTION'))[0]).replace('{PARENT_SECTION}',const(school,'PARENT_SECTION')).replace('{PARENT_ATTENDANCE}',attendance_join).replace('{ATTENDANCE_PERIOD}',attendance_period)
 metric('arrival_old_class_preserved',1,arrival,"sum(CASE WHEN date='2026-08-16' AND arrived='07:10' AND dismissed='14:00' THEN 1 ELSE 0 END)")
@@ -398,7 +402,7 @@ def main():
     if '--check-source' in sys.argv:
         print('Ready:',len(queries),'statements',len(wanted),'checks')
         return
-    image='neo4j:5.26-community'
+    image='neo4j:5.15' if '--staging-neo4j' in sys.argv else 'neo4j:5.26-community'
     shell='echo '+b(program)+' | base64 -d > /tmp/Probe.java && exec java -Xmx460m -XX:ActiveProcessorCount=2 -cp "/var/lib/neo4j/lib/*" /tmp/Probe.java'
     result=sp.run(['docker','run','--pull=never','--rm','--network','none','--label','cybe.task=ds-audit-fix','--cpus','2','--memory','1250m','-i','--entrypoint','/bin/bash',image,'-c',shell],input=''.join(b(q)+'\n' for q in queries),text=True,capture_output=True,timeout=140)
     got=dict(re.findall(r'METRIC:([a-z0-9_A-Z]+)=([0-9]+)',result.stdout))
