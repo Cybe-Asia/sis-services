@@ -51,6 +51,7 @@ pub(super) async fn facts(
         OPTIONAL MATCH (s)-[:HAS_GRADE]->(g:GradeEntry {{section_id:sec.section_id,applicant_student_id:s.studentId}})
         WHERE g.recorded_at.epochMillis >= $start AND g.recorded_at.epochMillis < $end AND g.max_score>0 AND g.score>=0 AND g.score<=g.max_score
         RETURN sec.section_id AS class,s.studentId AS student,
+        toString(s.dateOfBirth) AS birth,sec.year_group AS grade,
         size([r IN records WHERE r.status IN ['present','late']]) AS present,size(records) AS recorded,
         collect(CASE WHEN g IS NULL THEN null ELSE [g.subject,toString(toInteger(round(100.0*g.score/g.max_score)))] END) AS grades
         ORDER BY class,student LIMIT 10001",repository::ENROLLED))
@@ -66,10 +67,78 @@ pub(super) async fn facts(
             row.get::<String>(name)
                 .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))
         };
-        data.push(json!({"class":read("class")?,"student":read("student")?,
+        // Only the coarse band crosses the SIS boundary, never birth date or exact age.
+        let band = age_band(
+            row.get::<Option<String>>("birth")
+                .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
+                .as_deref(),
+            row.get::<Option<String>>("grade")
+                .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
+                .as_deref(),
+            q.monday + chrono::Duration::days(6),
+        );
+        data.push(json!({"age_band":band,"class":read("class")?,"student":read("student")?,
         "present":row.get::<i64>("present").map_err(|_|failure(StatusCode::SERVICE_UNAVAILABLE))?,
         "recorded":row.get::<i64>("recorded").map_err(|_|failure(StatusCode::SERVICE_UNAVAILABLE))?,
         "grades":row.get::<Vec<Vec<String>>>("grades").map_err(|_|failure(StatusCode::SERVICE_UNAVAILABLE))?}));
     }
     Ok(Json(json!({"data":data})))
+}
+
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AgeBand {
+    Primary,
+    EarlyTeen,
+    OlderTeen,
+}
+
+// Resolve the stage on the last day of the reporting week so a later
+// retry (including one after a birthday) makes the same choice.
+fn age_band(birth: Option<&str>, grade: Option<&str>, end: NaiveDate) -> Option<AgeBand> {
+    let age = birth
+        .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
+        .and_then(|date| end.years_since(date));
+    match age {
+        Some(5..=11) => Some(AgeBand::Primary),
+        Some(12..=14) => Some(AgeBand::EarlyTeen),
+        Some(15..=19) => Some(AgeBand::OlderTeen),
+        _ => {
+            let year = grade?.trim().to_ascii_lowercase();
+            let number = year
+                .strip_prefix("year")
+                .or_else(|| year.strip_prefix("grade"))
+                .unwrap_or(&year);
+            match number.trim().parse::<u8>().ok()? {
+                1..=6 => Some(AgeBand::Primary),
+                7..=9 => Some(AgeBand::EarlyTeen),
+                10..=12 => Some(AgeBand::OlderTeen),
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weekly_age_band_uses_closed_week_and_never_returns_birth_or_exact_age() {
+        use AgeBand::*;
+        let end = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        for (birth, grade, expected) in [
+            (Some("2011-12-21"), Some("year10"), Some(EarlyTeen)),
+            (Some("2011-12-20"), None, Some(OlderTeen)),
+            (Some("2015-12-20"), None, Some(Primary)),
+            (Some("invalid"), Some("year9"), Some(EarlyTeen)),
+            (None, Some("Grade 10"), Some(OlderTeen)),
+            (None, Some("year12A"), None),
+            (Some("2030-01-01"), None, None),
+            (None, None, None),
+        ] {
+            assert_eq!(age_band(birth, grade, end), expected);
+        }
+        assert_eq!(json!(EarlyTeen), "early_teen");
+    }
 }
