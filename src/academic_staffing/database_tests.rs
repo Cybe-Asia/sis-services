@@ -502,6 +502,21 @@ async fn subject_plans_and_assignments_are_revisioned_audited_and_grant_learning
         count(&g, "MATCH(r:AcademicStaffingReceipt) WHERE r.tenant_id IS NULL OR [r.tenant_id,r.school_id]<>split(r.key,'|')[1..3] RETURN count(r) AS n").await,
         0
     );
+    // Administrators can plan before the first sign-in. An invitation is not an active principal.
+    g.run(query("CREATE (:StaffMember {id:'new',membershipStatus:'INVITED',roles:['teacher'],schoolIds:['school'],tenantIds:['tenant']}) CREATE (:StaffMember {id:'other',membershipStatus:'INVITED',roles:['teacher'],schoolIds:['school'],tenantIds:['foreign']})")).await.unwrap();
+    let pending = |staff| batch(vec![cmd("assign", "7B", "mathematics", staff, Some(3), 0)]);
+    let admin = |key| writer("admin", "school_admin", key);
+    assert_eq!(code(repo::run_commands(&g, &admin("invited-elsewhere"), &pending("other")).await), "TEACHER_NOT_ELIGIBLE");
+    let receipt = repo::run_commands(&g, &admin("invited-teacher"), &pending("new")).await.unwrap();
+    assert_eq!(receipt["assignments"][0]["periods"], 3);
+    let view = repo::overview(&g, "school", "tenant", "2026/2027", "", "").await.unwrap();
+    let people = view["teachers"].as_array().unwrap();
+    let person = people.iter().find(|p| p["staffMemberId"]=="new").unwrap();
+    assert_eq!(person["active"], false);
+    assert_eq!(person["invited"], true);
+    assert!(!people.iter().any(|p| p["staffMemberId"]=="other"));
+    assert_eq!(count(&g, "MATCH (s:StaffMember {id:'new',membershipStatus:'ACTIVE'}) RETURN count(s) AS n").await, 0);
+
 }
 
 fn weights(body: &str) -> super::weights::Change {

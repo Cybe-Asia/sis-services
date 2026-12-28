@@ -333,6 +333,8 @@ fn refused_at(status: StatusCode, code: &str, index: usize) -> Failure {
     refuse(status, code, json!({ "index": index }))
 }
 
+/// An invitation is eligible for planning only in its one school. Learning still
+/// requires an ACTIVE, scoped staff principal on every access, including existing grants.
 /// `assign` checks the class, the grade's plan and the teacher before writing.
 async fn eligible(
     tx: &mut Txn,
@@ -341,7 +343,7 @@ async fn eligible(
     c: &Command,
     index: usize,
 ) -> Result<(), Failure> {
-    let r = one(tx, query("OPTIONAL MATCH(x:Section {section_id:$section}) WITH collect(x) AS found WITH found,[x IN found WHERE x.school_id=$school AND x.tenant_id=$tenant AND x.academic_year=$year AND x.status='active'] AS mine WITH size(found)=1 AND size(mine)=1 AS section_ok,CASE WHEN size(mine)=1 THEN coalesce(mine[0].year_group,'') ELSE '' END AS grade OPTIONAL MATCH(p:AcademicSubjectPlan {key:$plan+grade}) WITH section_ok,coalesce($subject IN p.active_subjects,false) AS subject_ok OPTIONAL MATCH(t:StaffMember {id:$staff}) WITH section_ok,subject_ok,collect(t) AS ts RETURN section_ok,subject_ok,size(ts)=1 AND ts[0].membershipStatus='ACTIVE' AND 'teacher' IN coalesce(ts[0].roles,[]) AND $school IN coalesce(ts[0].schoolIds,[]) AND $tenant IN coalesce(ts[0].tenantIds,[]) AS teacher_ok")
+    let r = one(tx, query("OPTIONAL MATCH(x:Section {section_id:$section}) WITH collect(x) AS found WITH found,[x IN found WHERE x.school_id=$school AND x.tenant_id=$tenant AND x.academic_year=$year AND x.status='active'] AS mine WITH size(found)=1 AND size(mine)=1 AS section_ok,CASE WHEN size(mine)=1 THEN coalesce(mine[0].year_group,'') ELSE '' END AS grade OPTIONAL MATCH(p:AcademicSubjectPlan {key:$plan+grade}) WITH section_ok,coalesce($subject IN p.active_subjects,false) AS subject_ok OPTIONAL MATCH(t:StaffMember {id:$staff}) WITH section_ok,subject_ok,collect(t) AS ts RETURN section_ok,subject_ok,size(ts)=1 AND ((ts[0].membershipStatus='ACTIVE' AND 'teacher' IN coalesce(ts[0].roles,[]) AND $school IN coalesce(ts[0].schoolIds,[]) AND $tenant IN coalesce(ts[0].tenantIds,[])) OR (ts[0].membershipStatus='INVITED' AND ts[0].roles=['teacher'] AND ts[0].schoolIds=[$school] AND ts[0].tenantIds=[$tenant])) AS teacher_ok")
         .param("section", c.section_id.clone()).param("school", w.school).param("tenant", w.tenant).param("year", year)
         .param("plan", plan_key(w.tenant, w.school, year, ""))
         .param("subject", c.subject.clone()).param("staff", c.staff_member_id.clone())).await?
@@ -527,7 +529,7 @@ pub async fn plans(
 
 const SECTIONS: &str = "MATCH(sec:Section {school_id:$school,tenant_id:$tenant,academic_year:$year,status:'active'}) WHERE NOT EXISTS {MATCH(o:Section {section_id:sec.section_id}) WHERE o<>sec} OPTIONAL MATCH(h:StaffMember {id:sec.homeroom_staff_member_id}) WITH sec,collect(h) AS hs RETURN sec.section_id AS id,coalesce(sec.name,sec.section_id) AS name,coalesce(sec.year_group,'') AS grade,CASE WHEN size(hs)=1 THEN hs[0].id END AS homeroom,CASE WHEN size(hs)=1 THEN coalesce(hs[0].displayName,hs[0].fullName,hs[0].name,hs[0].id) END AS homeroom_name,size(hs)=1 AND hs[0].membershipStatus='ACTIVE' AND 'teacher' IN coalesce(hs[0].roles,[]) AND $school IN coalesce(hs[0].schoolIds,[]) AND $tenant IN coalesce(hs[0].tenantIds,[]) AS homeroom_active ORDER BY id LIMIT 201";
 const ASSIGNMENTS: &str = "MATCH(a:TeachingAssignment {school_id:$school,tenant_id:$tenant,academic_year:$year}) WHERE ($section='' OR a.section_id=$section) AND ($staff='' OR a.staff_member_id=$staff) RETURN a.section_id AS section,a.subject AS subject,a.staff_member_id AS staff,a.periods AS periods,a.status AS status,a.version AS version,toString(a.updated_at) AS updated ORDER BY section,subject,staff LIMIT 4001";
-const PEOPLE: &str = "MATCH(t:StaffMember) WHERE ('teacher' IN coalesce(t.roles,[]) AND t.membershipStatus='ACTIVE' AND $school IN coalesce(t.schoolIds,[]) AND $tenant IN coalesce(t.tenantIds,[])) OR t.id IN $referenced WITH t.id AS id,collect(t) AS ts RETURN id,coalesce(ts[0].displayName,ts[0].fullName,ts[0].name,id) AS name,size(ts)=1 AND ts[0].membershipStatus='ACTIVE' AND 'teacher' IN coalesce(ts[0].roles,[]) AND $school IN coalesce(ts[0].schoolIds,[]) AND $tenant IN coalesce(ts[0].tenantIds,[]) AS active ORDER BY name,id LIMIT 1001";
+const PEOPLE: &str = "MATCH(t:StaffMember) WHERE ('teacher' IN coalesce(t.roles,[]) AND t.membershipStatus='ACTIVE' AND $school IN coalesce(t.schoolIds,[]) AND $tenant IN coalesce(t.tenantIds,[])) OR (t.membershipStatus='INVITED' AND t.roles=['teacher'] AND t.schoolIds=[$school] AND t.tenantIds=[$tenant]) OR t.id IN $referenced WITH t.id AS id,collect(t) AS ts RETURN id,coalesce(ts[0].displayName,ts[0].fullName,ts[0].name,id) AS name,size(ts)=1 AND ts[0].membershipStatus='ACTIVE' AND 'teacher' IN coalesce(ts[0].roles,[]) AND $school IN coalesce(ts[0].schoolIds,[]) AND $tenant IN coalesce(ts[0].tenantIds,[]) AS active,coalesce(size(ts)=1 AND ts[0].membershipStatus='INVITED' AND ts[0].roles=['teacher'] AND ts[0].schoolIds=[$school] AND ts[0].tenantIds=[$tenant],false) AS invited ORDER BY name,id LIMIT 1001";
 
 /// What the assignment matrix needs: classes with their homeroom, the year's plans, every
 /// assignment (active and ended, with revisions) and the teachers who may be or are assigned.
@@ -578,7 +580,7 @@ pub async fn overview(
     )
     .await?
     {
-        teachers.push(json!({"staffMemberId": get::<String>(&r, "id")?, "name": get::<String>(&r, "name")?, "active": get::<bool>(&r, "active")?}));
+        teachers.push(json!({"staffMemberId": get::<String>(&r, "id")?, "name": get::<String>(&r, "name")?, "active": get::<bool>(&r, "active")?, "invited": get::<bool>(&r, "invited")?}));
     }
     let mut plans = vec![];
     for r in rows(graph, scoped("MATCH(p:AcademicSubjectPlan {school_id:$school,tenant_id:$tenant,academic_year:$year}) RETURN p.grade AS grade,p.version AS version,p.payload AS payload ORDER BY grade LIMIT 201", school, tenant, year), 200).await? {
