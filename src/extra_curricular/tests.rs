@@ -364,6 +364,140 @@ async fn owner_lifecycle_capacity_consent_retry_release_and_isolation() {
     assert_eq!(kept["items"][0]["enrollment"]["status"], "withdrawn");
     assert_eq!(kept["items"][0]["enrollment"]["roleStatus"]["en"], "Starter");
     let other = if winner == 0 { a1 } else { a0 };
+    let mut basket = activity("club-b", &coach, &section);
+    basket.category = "athletics".into();
+    basket.title = text("Basket Varsity");
+    let create = Change {
+        activity_id: basket.id.clone(),
+        command: Command::Save { activity: basket },
+        revision: 0,
+        request_id: "add-basket".into(),
+        ..enroll.clone()
+    };
+    assert!(change(&g, &administrator, &create).await.unwrap().is_some());
+    let join = Change {
+        activity_id: "club-b".into(),
+        ..enroll.clone()
+    };
+    assert!(change(&g, &sa, &join).await.unwrap().is_some());
+    let drill = Change {
+        revision: 2,
+        request_id: "practice-1".into(),
+        command: Command::Practice {
+            drill: "crossover".into(),
+        },
+        ..join.clone()
+    };
+    assert!(change(&g, &sa, &drill).await.unwrap().is_none());
+    let consent = Change {
+        activity_id: join.activity_id.clone(),
+        ..approve.clone()
+    };
+    assert!(change(&g, &pa, &consent).await.unwrap().is_some());
+    let mut forged = drill.clone();
+    forged.scope.student_id = Some("another-student".into());
+    assert!(!forged.valid());
+    let expired = Change {
+        revision: 1,
+        ..drill.clone()
+    };
+    assert!(change(&g, &sa, &expired).await.unwrap().is_none());
+    assert!(change(&g, &other, &drill).await.unwrap().is_none());
+    assert!(change(&g, &pa, &drill).await.unwrap().is_none());
+    assert!(change(
+        &g,
+        &sa,
+        &Change {
+            command: Command::Practice {
+                drill: "unknown".into()
+            },
+            ..drill.clone()
+        }
+    )
+    .await
+    .unwrap()
+    .is_none());
+    for id in ["practice-1", "practice-1", "practice-2"] {
+        assert_eq!(
+            change(
+                &g,
+                &sa,
+                &Change {
+                    request_id: id.into(),
+                    ..drill.clone()
+                }
+            )
+            .await
+            .unwrap()
+            .unwrap()["revision"],
+            2
+        );
+    }
+    let read = list(&g, &sa, &scope).await.unwrap().unwrap();
+    let record = read["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["activity"]["id"] == "club-b")
+        .unwrap();
+    assert_eq!(record["practiceSet"], "basketball");
+    assert_eq!(record["completedDrills"], json!(["crossover"]));
+    assert!(read["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["activity"]["id"] != "club-b")
+        .all(|item| item.get("practiceSet").is_none()));
+    assert_eq!(record["enrollment"]["revision"], 2);
+    assert!(record["attendance"].as_array().unwrap().is_empty());
+    let family = list(&g, &pa, &approve.scope).await.unwrap().unwrap();
+    assert!(family["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r.get("completedDrills").is_none()));
+    let mut volley = activity("club-v", &coach, &section);
+    volley.title = text("Voli Ceria");
+    volley.category = "athletics".into();
+    let add_volley = Change {
+        activity_id: volley.id.clone(),
+        command: Command::Save { activity: volley },
+        revision: 0,
+        request_id: "add-volley".into(),
+        ..enroll.clone()
+    };
+    assert!(change(&g, &administrator, &add_volley).await.unwrap().is_some());
+    let for_volley = |mut c: Change| {
+        c.activity_id = "club-v".into();
+        c
+    };
+    assert!(change(&g, &sa, &for_volley(enroll.clone())).await.unwrap().is_some());
+    assert!(change(&g, &pa, &for_volley(approve.clone())).await.unwrap().is_some());
+    assert!(change(&g, &sa, &for_volley(drill.clone())).await.unwrap().is_none());
+    let goals = ["forearm-pass", "overhead-pass", "underhand-serve"];
+    for goal in goals {
+        let attempt = Change {
+            command: Command::Practice { drill: goal.into() },
+            request_id: format!("practice-{goal}"),
+            ..drill.clone()
+        };
+        assert!(change(&g, &sa, &attempt).await.unwrap().is_none());
+        let attempt = for_volley(attempt);
+        assert!(change(&g, &sa, &attempt).await.unwrap().is_some());
+        assert!(change(&g, &other, &attempt).await.unwrap().is_none());
+    }
+    let data = list(&g, &sa, &scope).await.unwrap().unwrap();
+    let row = data["items"].as_array().unwrap().iter()
+        .find(|row| row["activity"]["id"] == "club-v").unwrap();
+    assert_eq!(row["practiceSet"], "volleyball");
+    assert_eq!(row["completedDrills"], json!(goals));
+    assert!(row["attendance"].as_array().unwrap().is_empty());
+    let leave = Change {
+        activity_id: join.activity_id.clone(),
+        ..withdraw.clone()
+    };
+    assert!(change(&g, &pa, &leave).await.unwrap().is_some());
+    assert!(change(&g, &sa, &drill).await.unwrap().is_none());
     assert!(change(&g, &other, &enroll).await.unwrap().is_some());
     g.run(
         query("MATCH(t:StaffMember {id:$coach}) SET t.membershipStatus='SUSPENDED'")
@@ -423,7 +557,7 @@ async fn owner_reads_coach_roster_draft_outcomes_and_current_revisions() {
     let key = activity_key(&scope, &a.id);
     let enrollment = json!({"studentId":student,"status":"enrolled","revision":4});
     let outcome = json!({"studentId":student,"released":false,"revision":9,"skills":[{"criterionId":"collaboration","level":1}],"feedback":{"en":"Draft","id":"Draft"},"achievements":[]});
-    g.run(query("CREATE(:School {school_id:$school,tenant_id:$tenant,owner_parity_tag:$mark}) CREATE(:StaffMember {id:$owner,membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[],tenantIds:[],teamIds:[],owner_parity_tag:$mark}) CREATE(:StaffMember {id:$coach,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$school],tenantIds:[$tenant],owner_parity_tag:$mark}) CREATE(:StaffMember {id:$other,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$school],tenantIds:[$tenant],owner_parity_tag:$mark}) CREATE(sec:Section {section_id:$class,name:'Synthetic class',status:'active',school_id:$school,tenant_id:$tenant,academic_year:'2026-2027',owner_parity_tag:$mark}) CREATE(:Student {studentId:$student,fullName:'Synthetic Student',owner_parity_tag:$mark})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$school,tenant_id:$tenant,owner_parity_tag:$mark})-[:ENROLLED_IN]->(sec) CREATE(:ExtraCurricularActivity {key:$key,id:'robotics',school_id:$school,tenant_id:$tenant,academic_year:'2026-2027',coach_id:$coach,section_ids:[$class],payload:$payload,revision:3,archived:false,published:true,owner_parity_tag:$mark}) CREATE(:ExtraCurricularEnrollment {key:$enrollment_key,activity_key:$key,student_id:$student,status:'enrolled',payload:$enrollment,owner_parity_tag:$mark}) CREATE(:ExtraCurricularOutcome {key:$outcome_key,activity_key:$key,student_id:$student,revision:9,payload:$outcome,owner_parity_tag:$mark}) CREATE(:ExtraCurricularMeetingRecord {key:$meeting_key,activity_key:$key,meeting_id:'meet-1',revision:7,owner_parity_tag:$mark})")
+    g.run(query("CREATE(:School {school_id:$school,tenant_id:$tenant,owner_parity_tag:$mark}) CREATE(:StaffMember {id:$owner,membershipStatus:'ACTIVE',roles:['owner'],schoolIds:[$school],tenantIds:[$tenant],teamIds:[],owner_parity_tag:$mark}) CREATE(:StaffMember {id:$coach,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$school],tenantIds:[$tenant],owner_parity_tag:$mark}) CREATE(:StaffMember {id:$other,membershipStatus:'ACTIVE',roles:['teacher'],schoolIds:[$school],tenantIds:[$tenant],owner_parity_tag:$mark}) CREATE(sec:Section {section_id:$class,name:'Synthetic class',status:'active',school_id:$school,tenant_id:$tenant,academic_year:'2026-2027',owner_parity_tag:$mark}) CREATE(:Student {studentId:$student,fullName:'Synthetic Student',owner_parity_tag:$mark})-[:ENROLLED_AS]->(:EnrolledStudent {status:'active',school_id:$school,tenant_id:$tenant,owner_parity_tag:$mark})-[:ENROLLED_IN]->(sec) CREATE(:ExtraCurricularActivity {key:$key,id:'robotics',school_id:$school,tenant_id:$tenant,academic_year:'2026-2027',coach_id:$coach,section_ids:[$class],payload:$payload,revision:3,archived:false,published:true,owner_parity_tag:$mark}) CREATE(:ExtraCurricularEnrollment {key:$enrollment_key,activity_key:$key,student_id:$student,status:'enrolled',revision:4,practice_revision:4,drills:['crossover'],payload:$enrollment,owner_parity_tag:$mark}) CREATE(:ExtraCurricularOutcome {key:$outcome_key,activity_key:$key,student_id:$student,revision:9,payload:$outcome,owner_parity_tag:$mark}) CREATE(:ExtraCurricularMeetingRecord {key:$meeting_key,activity_key:$key,meeting_id:'meet-1',revision:7,owner_parity_tag:$mark})")
         .param("mark",mark.clone()).param("owner",owner.clone()).param("coach",coach.clone()).param("other",other.clone()).param("school",school.clone()).param("tenant",tenant.clone()).param("class",section.clone()).param("student",student.clone()).param("key",key.clone()).param("payload",serde_json::to_string(&a).unwrap()).param("enrollment",enrollment.to_string()).param("outcome",outcome.to_string()).param("enrollment_key",format!("{key}|{student}")).param("outcome_key",format!("{key}|{student}")).param("meeting_key",format!("{key}|meet-1"))).await.unwrap();
     let actor = Actor {
         id: owner.clone(),
@@ -433,6 +567,9 @@ async fn owner_reads_coach_roster_draft_outcomes_and_current_revisions() {
     let item = &data["items"][0];
     assert_eq!(item["activity"]["coachId"], coach);
     assert_eq!(item["roster"][0]["id"], student);
+    assert!(item.get("completedDrills").is_none());
+    assert!(item["roster"][0].get("completedDrills").is_none());
+    assert!(item["roster"][0]["enrollment"].get("drills").is_none());
     assert_eq!(item["roster"][0]["outcome"][0]["revision"], 9);
     assert_eq!(item["meetingRevisions"]["meet-1"], 7);
     let hidden = list(

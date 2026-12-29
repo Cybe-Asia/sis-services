@@ -213,6 +213,9 @@ pub enum Command {
     },
     Archive {},
     Enroll {},
+    Practice {
+        drill: String,
+    },
     Approve {},
     Reject {},
     Withdraw {},
@@ -263,6 +266,14 @@ pub struct Change {
     pub request_id: String,
     pub command: Command,
 }
+pub fn drill_sport(drill: &str) -> Option<&'static str> {
+    match drill {
+        "low-dribble" | "crossover" | "defensive-slide" => Some(super::policy::BASKETBALL),
+        "forearm-pass" | "overhead-pass" | "underhand-serve" => Some(super::policy::VOLLEYBALL),
+        _ => None,
+    }
+}
+
 impl Change {
     pub fn valid(&self) -> bool {
         self.scope.valid()
@@ -272,6 +283,9 @@ impl Change {
             && self.revision < i32::MAX as u32
             && match &self.command {
                 Command::Save { activity } => activity.id == self.activity_id && activity.valid(),
+                Command::Practice { drill } => {
+                    self.scope.student_id.is_none() && drill_sport(drill).is_some()
+                }
                 Command::Attendance { meeting_id, marks } => {
                     identifier(meeting_id)
                         && !marks.is_empty()

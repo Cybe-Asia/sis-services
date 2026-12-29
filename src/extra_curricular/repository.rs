@@ -59,7 +59,7 @@ pub async fn list(g: &Graph, a: &Actor, s: &Scope) -> Result<Option<Value>, Erro
     let filter=match a.role.as_str(){"admin"|"manager"|"owner"=>"","teacher"=>" AND activity.coach_id=actor.id",_=>" AND ((activity.published=true AND activity.archived=false) OR EXISTS { MATCH(e:ExtraCurricularEnrollment {key:activity.key+'|'+student.studentId}) })"};
     let family = matches!(a.role.as_str(), "parent" | "student");
     let body = if family {
-        format!("WITH actor,student,activity WHERE {ELIGIBLE} OPTIONAL MATCH(enrollment:ExtraCurricularEnrollment {{key:activity.key+'|'+student.studentId}}) RETURN DISTINCT activity.payload AS payload,activity.revision AS revision,activity.archived AS archived,activity.id AS id,student.studentId AS student,enrollment.payload AS enrollment")
+        format!("WITH actor,student,activity WHERE {ELIGIBLE} OPTIONAL MATCH(enrollment:ExtraCurricularEnrollment {{key:activity.key+'|'+student.studentId}}) RETURN DISTINCT activity.payload AS payload,activity.revision AS revision,activity.archived AS archived,activity.id AS id,student.studentId AS student,enrollment.payload AS enrollment,CASE WHEN enrollment.status='enrolled' AND enrollment.practice_revision=enrollment.revision THEN coalesce(enrollment.drills,[]) ELSE [] END AS drills")
     } else {
         "RETURN DISTINCT activity.payload AS payload,activity.revision AS revision,activity.archived AS archived,activity.id AS id".into()
     };
@@ -107,6 +107,14 @@ pub async fn list(g: &Graph, a: &Actor, s: &Scope) -> Result<Option<Value>, Erro
         if family {
             let student: String = row.get("student")?;
             item["studentId"] = json!(student);
+            if a.role == "student" && item["archived"] == false {
+                if let Some(sport) = super::policy::practice_set(&activity) {
+                    let mut drills = row.get::<Vec<String>>("drills")?;
+                    drills.retain(|d| super::model::drill_sport(d) == Some(sport));
+                    item["practiceSet"] = json!(sport);
+                    item["completedDrills"] = json!(drills);
+                }
+            }
             item["enrollment"] = row
                 .get::<String>("enrollment")
                 .ok()

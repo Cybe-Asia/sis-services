@@ -18,12 +18,39 @@ pub async fn execute<S: ChangeStore>(
     {
         return Ok(None);
     }
+    // A replay also requires the same current, approved membership.
+    let mut practice_student = None;
+    if let Command::Practice { drill } = &input.command {
+        let Some(c) = current.as_ref() else {
+            return Ok(None);
+        };
+        let Some(student) = c.student_id.as_deref() else {
+            return Ok(None);
+        };
+        if actor.role != "student"
+            || c.archived
+            || policy::practice_set(&c.activity) != drill_sport(drill)
+            || !store.enrollment(student).await?.is_some_and(|e| {
+                e.student_id == student && e.status == "enrolled" && e.revision == input.revision
+            })
+        {
+            return Ok(None);
+        }
+        practice_student = Some(student);
+    }
     match store.replay().await? {
         Replay::Match(r) => return Ok(Some(r)),
         Replay::Conflict => return Ok(None),
         Replay::None => {}
     }
     let result = match &input.command {
+        Command::Practice { drill } => {
+            let Some(student) = practice_student else {
+                return Ok(None);
+            };
+            store.complete_drill(student, drill, input.revision).await?;
+            Receipt::revision(input.revision)
+        }
         Command::Save { activity } => {
             let occupied = store.enrollment_count(true).await?;
             let history = store.enrollment_count(false).await?;

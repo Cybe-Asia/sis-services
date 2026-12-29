@@ -74,6 +74,12 @@ pub trait ChangeStore {
         -> Result<(), Self::Error>;
     async fn archive(&mut self, revision: u32) -> Result<(), Self::Error>;
     async fn enrollment(&mut self, student: &str) -> Result<Option<Enrollment>, Self::Error>;
+    async fn complete_drill(
+        &mut self,
+        student: &str,
+        drill: &str,
+        revision: u32,
+    ) -> Result<(), Self::Error>;
     async fn save_enrollment(&mut self, enrollment: &Enrollment) -> Result<(), Self::Error>;
     async fn roster_authorized(&mut self, students: &[String]) -> Result<bool, Self::Error>;
     async fn meeting_revision(&mut self, meeting: &str) -> Result<u32, Self::Error>;

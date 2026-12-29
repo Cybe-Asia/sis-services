@@ -1,5 +1,25 @@
 //! Pure school activity policy. No HTTP, Auth client, or database dependencies.
 use super::{model::*, ports::*};
+pub const BASKETBALL: &str = "basketball";
+pub const VOLLEYBALL: &str = "volleyball";
+
+/// Prefer the school title over an ID left behind by a catalog edit.
+pub fn practice_set(a: &Activity) -> Option<&'static str> {
+    if !a.published || a.category != "athletics" {
+        return None;
+    }
+    for name in [&a.title.id, &a.title.en, &a.id] {
+        for word in name.split(|c: char| !c.is_alphanumeric()) {
+            match word.to_ascii_lowercase().as_str() {
+                "voli" | "volley" | "volleyball" => return Some(VOLLEYBALL),
+                "basket" | "basketball" => return Some(BASKETBALL),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 pub fn catalog(
     current: Option<&StoredActivity>,
     next: &Activity,

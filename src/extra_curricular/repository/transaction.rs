@@ -197,6 +197,23 @@ impl ChangeStore for GraphChange<'_> {
             .map(|r| Ok(serde_json::from_str(&r.get::<String>("payload")?)?))
             .transpose()
     }
+    async fn complete_drill(
+        &mut self,
+        student: &str,
+        drill: &str,
+        revision: u32,
+    ) -> Result<(), Error> {
+        // Independent, monotonic set. Do not mutate coach or family revisions.
+        let q = query("MATCH(e:ExtraCurricularEnrollment {key:$ek,status:'enrolled',revision:$revision})
+            WITH e, CASE WHEN e.practice_revision=$revision THEN coalesce(e.drills,[]) ELSE [] END AS prior
+            SET e.practice_revision=$revision, e.drills=CASE WHEN $drill IN prior THEN prior ELSE prior + [$drill] END
+            RETURN e.revision AS revision")
+            .param("ek",format!("{}|{student}",self.key))
+            .param("revision",i64::from(revision))
+            .param("drill",drill.to_owned());
+        self.row(q).await?.ok_or("practice enrollment missing")?;
+        Ok(())
+    }
     async fn save_enrollment(&mut self, e: &Enrollment) -> Result<(), Error> {
         let q=query("MERGE(e:ExtraCurricularEnrollment {key:$ek}) SET e.activity_key=$key,e.student_id=$student,e.status=$status,e.revision=$revision,e.payload=$payload,e.updated_at=datetime() RETURN e.revision AS revision").param("ek",format!("{}|{}",self.key,e.student_id)).param("key",self.key.clone()).param("student",e.student_id.clone()).param("status",e.status.clone()).param("revision",i64::from(e.revision)).param("payload",serde_json::to_string(e)?);
         self.row(q).await?.ok_or("enrollment missing")?;
