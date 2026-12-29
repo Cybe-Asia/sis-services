@@ -837,3 +837,60 @@ async fn a_school_clock_is_its_own_zone_else_its_tenant_region_else_jakarta() {
     assert_eq!(ZoneOf::Student("ST-404").read(&g).await.unwrap(), JAKARTA);
     g.run(query("MATCH(n) DETACH DELETE n")).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires disposable SCHOOL_PORTAL_TEST_BOLT graph"]
+async fn staff_domain_lifecycle() {
+    use super::repository::domain_requests::{apply, view, Command};
+    use uuid::Uuid;
+    let uri = std::env::var("SCHOOL_PORTAL_TEST_BOLT").unwrap();
+    assert_eq!(uri, BOLT);
+    let g = Graph::new(uri, "neo4j", "parent-otp-fixture-password").await.unwrap();
+    init(&g).await.unwrap();
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tenant = format!("TENANT-{}", suffix.to_uppercase());
+    let domain = format!("school-{suffix}.example.org");
+    let actor = crate::handlers::auth_helper::AdminActor {
+        subject:format!("person-{suffix}"), staff:format!("owner-{suffix}"), expires:chrono::Utc::now().timestamp()+300,
+    };
+    g.run(query("CREATE (:Tenant {tenant_id:$t, version:1, name:'QA', status:'active', created_at:datetime(), updated_at:datetime()})
+        CREATE (:User {id:$sub, staffMemberId:$actor})-[:STAFF_MEMBER]->(:StaffMember {id:$actor, primaryEmail:'owner@school.example',
+        membershipStatus:'ACTIVE', roles:['owner'], tenantIds:[$t], schoolIds:[], teamIds:[]})")
+        .param("t",tenant.as_str()).param("sub",actor.subject.as_str()).param("actor",actor.staff.as_str())).await.unwrap();
+    let skip = |_:String,_:String| async { panic!("unexpected DNS") };
+    let start = || Command::Start {domain:domain.to_uppercase()};
+    let id = || async {
+        let p=view(&g,&actor,&tenant,&[]).await.unwrap();
+        Uuid::parse_str(p["pending"]["id"].as_str().unwrap()).unwrap()
+    };
+    assert!(apply(&g,&actor,"OTHER",&[],start(),skip).await.is_err());
+    assert!(apply(&g,&actor,&tenant,&["owner@school.example".into()],start(),skip).await.is_err());
+    assert!(apply(&g,&actor,&tenant,&[],Command::Start{domain:"*.bad".into()},skip).await.is_err());
+    apply(&g,&actor,&tenant,&[],start(),skip).await.unwrap();
+    assert!(repository::by_staff_email_domain(&g,&domain).await.unwrap().is_none());
+    let first=id().await;
+    assert!(apply(&g,&actor,&tenant,&[],start(),skip).await.is_err());
+    apply(&g,&actor,&tenant,&[],Command::Cancel{id:first},skip).await.unwrap();
+    apply(&g,&actor,&tenant,&[],start(),skip).await.unwrap();
+    assert!(apply(&g,&actor,&tenant,&[],Command::Verify{id:first},skip).await.is_err());
+    let second=id().await;
+    g.run(query("MATCH (t:Tenant {tenant_id:$t}) SET t.domain_expires=0").param("t",tenant.as_str())).await.unwrap();
+    assert!(apply(&g,&actor,&tenant,&[],Command::Verify{id:second},skip).await.is_err());
+    apply(&g,&actor,&tenant,&[],start(),skip).await.unwrap();
+    let last=id().await;
+    let check=|| Command::Verify{id:last};
+    assert!(apply(&g,&actor,&tenant,&[],check(),|_,_|async{Ok(false)}).await.is_err());
+    assert!(repository::by_staff_email_domain(&g,&domain).await.unwrap().is_none());
+    assert!(apply(&g,&actor,&tenant,&[],check(),skip).await.is_err());
+    g.run(query("MATCH (t:Tenant {tenant_id:$t}) REMOVE t.domain_retry").param("t",tenant.as_str())).await.unwrap();
+    let pending=view(&g,&actor,&tenant,&[]).await.unwrap();
+    apply(&g,&actor,&tenant,&[],check(),|name,value|async move{
+        Ok(name==pending["pending"]["name"] && value==pending["pending"]["value"])
+    }).await.unwrap();
+    let stored=repository::by_staff_email_domain(&g,&domain).await.unwrap().unwrap();
+    assert_eq!(stored["tenantId"],tenant);
+    assert_eq!(stored["version"],2);
+    assert!(stored.get("domainManagement").is_none());
+    assert!(apply(&g,&actor,&tenant,&[],check(),skip).await.is_err());
+    assert!(apply(&g,&actor,&tenant,&[],start(),skip).await.is_err());
+}

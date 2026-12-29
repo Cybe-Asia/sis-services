@@ -9,6 +9,8 @@ use thiserror::Error;
 // lookups that can't go direct-to-graph), add it here.
 #[derive(Debug, Clone, Default)]
 pub struct AppConfig {
+    /// Explicit opt-in. Never grant domain changes to public Quick Login staff.
+    pub domain_demo_staff: Option<Vec<String>>,
     pub server_port: u16,
     pub neo4j_uri: String,
     pub neo4j_user: String,
@@ -154,6 +156,7 @@ impl AppConfig {
                 .filter(|v| !v.is_empty()),
             tenant_registry_admin_token: env::var("TENANT_REGISTRY_ADMIN_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
             tenant_registry_read_token: env::var("TENANT_REGISTRY_READ_TOKEN").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+            domain_demo_staff: env::var("SIS_DOMAIN_DEMO_PERSONAS").ok().and_then(|raw| demo_staff(&raw)),
             tenant_logo_public_origin: public_origin(env::var("TENANT_LOGO_PUBLIC_ORIGIN").ok()),
         })
     }
@@ -191,4 +194,30 @@ mod tests {
         assert!(super::ca_file("SIS_TEST_EMPTY_CA_FILE").is_err());
         assert!(super::ca_file("SIS_TEST_UNSET_CA_FILE").unwrap().is_none());
     }
+}
+
+
+fn demo_staff(raw: &str) -> Option<Vec<String>> {
+    let entries = serde_json::from_str::<Vec<serde_json::Value>>(raw).ok()?;
+    let mut excluded = Vec::new();
+    for entry in entries {
+        match entry.get("kind")?.as_str()? {
+            "staff" => {
+                let email = entry.get("staffEmail")?.as_str()?.trim().to_ascii_lowercase();
+                if !email.contains('@') { return None; }
+                excluded.push(email);
+            }
+            "student" | "parent" => {}
+            _ => return None,
+        }
+    }
+    (!excluded.is_empty()).then_some(excluded)
+}
+
+#[test]
+fn public_personas_must_be_explicit_for_domain_management() {
+    assert!(demo_staff("[]").is_none());
+    assert!(demo_staff(r#"[{"kind":"staff"}]"#).is_none());
+    assert_eq!(demo_staff(r#"[{"kind":"staff","staffEmail":"Demo@Example.org"}]"#),
+        Some(vec!["demo@example.org".to_string()]));
 }

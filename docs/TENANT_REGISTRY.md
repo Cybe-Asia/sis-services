@@ -347,3 +347,25 @@ Callers check `status` themselves (only `trial` and `active` serve requests) and
 - Graph: `SCHOOL_PORTAL_TEST_BOLT=127.0.0.1:3223 cargo test --bin sis-service tenant_registry -- --ignored` on a
   disposable Neo4j (`docker run --rm -d -p 127.0.0.1:3223:7687 -e NEO4J_AUTH=neo4j/parent-otp-fixture-password
   neo4j:5.26-community`). It wipes that graph.
+
+## Owner verification of staff email domains
+
+The Admin Integrations page reads the existing Owner profile. The optional
+`domainManagement` field is only sent to that tenant's Owner. Stage projects the
+Auth demo catalog into `SIS_DOMAIN_DEMO_PERSONAS`. Missing or invalid configuration
+or an empty staff list disables writes. Public demo staff are read-only.
+
+`POST /api/v1/sis-service/admin/tenants/:tenant_id/staff-domains` accepts
+`{"action":"start","domain":"school.example.org"}`, then `verify` or `cancel`
+with the returned request ID in `id`. A tenant has one outstanding request
+valid for 24 hours. Cancel it before requesting a different domain. Only the
+exact TXT proof at `_twsi-verify.<domain>` activates that domain. SIS asks
+[Google Public DNS](https://developers.google.com/speed/public-dns/docs/doh/json)
+over HTTPS on demand with a five-second timeout. It sends the public record name
+without tenant, user or proof data. Allow fifteen seconds between checks.
+
+The tenant lock, current Owner check, expiry, ten-domain cap and unique domain
+claim are checked at activation. The registry revision and audit change together.
+Pending data stays off Auth and public reads. A verification never provisions a
+user, changes sign-in methods or removes a domain. Removal remains a platform
+operation. Rolling back the web app and SIS leaves activated domains intact.

@@ -9,6 +9,8 @@ use neo4rs::{query, Graph, Query, Row, Txn};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(super) mod domain_requests;
+
 pub async fn init(graph: &Graph) -> Result<(), neo4rs::Error> {
     for statement in include_str!("../../migrations/0010_tenant_registry.cypher")
         .split(';')
@@ -528,7 +530,7 @@ const TENANT_OWNER: &str = concat!(
      AND datetime.realtime().epochSeconds<$expires AND ",
     crate::tenancy::unscoped_in!("a", "$tenant"),
     " AND NOT EXISTS {MATCH(other:StaffMember {id:a.id}) WHERE other<>a} \
-     AND NOT EXISTS {MATCH(u)-[other:STAFF_MEMBER]->() WHERE other<>link} RETURN a.id AS id"
+     AND NOT EXISTS {MATCH(u)-[other:STAFF_MEMBER]->() WHERE other<>link} RETURN a.id AS id, toLower(trim(coalesce(a.primaryEmail,''))) AS owner_email"
 );
 
 fn owner_check(actor: &AdminActor, tenant: &str) -> Query {

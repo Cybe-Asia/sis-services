@@ -15,6 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod dns_proof;
 pub mod logo;
 pub mod model;
 pub mod onboarding;
@@ -238,7 +239,7 @@ pub(crate) async fn staff(state: &AppState, h: &HeaderMap) -> Result<crate::hand
 async fn get_profile(State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>) -> Result<Json<Value>, Failure> {
     let actor = staff(&state, &h).await?;
     tenant_id(&tenant)?;
-    repository::owner_profile(&state.graph, &actor, &tenant).await?.map(Json).ok_or_else(not_found)
+    owner_view(&state, &actor, &tenant).await
 }
 
 async fn put_profile(
@@ -251,7 +252,27 @@ async fn put_profile(
     tenant_id(&tenant)?;
     let Json(input) = body.map_err(|_| invalid())?;
     repository::save_profile(&state.graph, &actor, &tenant, input.validated().ok_or_else(invalid)?).await?;
-    repository::owner_profile(&state.graph, &actor, &tenant).await?.map(Json).ok_or_else(not_found)
+    owner_view(&state, &actor, &tenant).await
+}
+
+async fn owner_view(state: &AppState, actor: &crate::handlers::auth_helper::AdminActor, tenant: &str) -> Result<Json<Value>, Failure> {
+    let mut view = repository::owner_profile(&state.graph, actor, tenant).await?.ok_or_else(not_found)?;
+    if let Some(excluded) = state.config.domain_demo_staff.as_deref() {
+        view["domainManagement"] = repository::domain_requests::view(&state.graph, actor, tenant, excluded).await?;
+    }
+    Ok(Json(view))
+}
+
+async fn change_domain(
+    State(state): State<AppState>, h: HeaderMap, Path(tenant): Path<String>,
+    body: Result<Json<repository::domain_requests::Command>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let actor = staff(&state, &h).await?;
+    tenant_id(&tenant)?;
+    let excluded = state.config.domain_demo_staff.as_ref().ok_or_else(not_found)?;
+    let Json(command) = body.map_err(|_| invalid())?;
+    repository::domain_requests::apply(&state.graph, &actor, &tenant, excluded, command, dns_proof::verify).await?;
+    owner_view(&state, &actor, &tenant).await
 }
 
 fn logo_refused(status: StatusCode, code: &str) -> Failure {
@@ -334,6 +355,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sis-service/internal/tenants", get(get_by_lookup))
         .route("/api/v1/sis-service/internal/tenants/web-hosts", get(get_web_hosts))
         .route("/api/v1/sis-service/internal/tenants/:tenant_id", get(get_tenant))
+        .route("/api/v1/sis-service/admin/tenants/:tenant_id/staff-domains", post(change_domain))
         .route("/api/v1/sis-service/admin/tenants/:tenant_id/profile", get(get_profile).put(put_profile))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .merge(logos)
